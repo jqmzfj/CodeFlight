@@ -23,7 +23,7 @@ struct GitBranchPopover<Advanced: View>: View {
                 Label(text("分支", "Branches"), systemImage: "arrow.triangle.branch").font(.headline)
                 Spacer()
                 Button { dismiss() } label: { Image(systemName: "xmark").font(.system(size: 10, weight: .medium)) }
-                    .buttonStyle(.plain).help(text("关闭", "Close")).keyboardShortcut(.cancelAction)
+                    .buttonStyle(WorkbenchIconButtonStyle()).help(text("关闭", "Close")).keyboardShortcut(.cancelAction)
             }.padding(12)
             TextField(text("搜索分支", "Search branches"), text: $search).textFieldStyle(.roundedBorder)
                 .focused($searchFocused).padding(.horizontal, 12).padding(.bottom, 10)
@@ -105,8 +105,9 @@ struct GitBranchPopover<Advanced: View>: View {
                                 }
                             }
                         } label: { Image(systemName: "ellipsis").frame(width: 20) }.menuStyle(.borderlessButton).fixedSize()
-                    }.disabled(model.isGitBusy).font(.system(size: 12)).padding(.horizontal, 12).padding(.vertical, 7)
-                        .background(current ? Color.accentColor.opacity(0.08) : Color.clear)
+                    }.disabled(model.isGitBusy).font(.system(size: 12)).padding(.horizontal, 8).padding(.vertical, 6)
+                        .workbenchRowHover(selected: current)
+                        .padding(.horizontal, 6)
                 }
             }
         }

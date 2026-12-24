@@ -196,6 +196,7 @@ final class WorkbenchModel: ObservableObject {
     private var previewTask: Task<Void, Never>?
     private var projectRefreshTask: Task<Void, Never>?
     private var projectSnapshots: [UUID: ProjectSnapshot] = [:]
+    private var lastActivationRefreshAt: Date?
     var previewWasClosed = false
     private var refreshID = UUID()
     private var environmentLoaded = false
@@ -1171,6 +1172,20 @@ final class WorkbenchModel: ObservableObject {
     func markConflictResolved(_ change: GitChange) {
         guard let project = selectedProject, canLeaveConflict() else { return }
         runGitOperation(project, onSuccess: { self.finishResolving(change.path) }) { await GitService.markConflictResolved(change.path, at: project.path) }
+    }
+
+    @discardableResult
+    func refreshOnAppActivationIfNeeded(now: Date = Date(), minimumInterval: TimeInterval = 2.5) -> Bool {
+        guard !isTerminating, !isGitBusy, !isLoading, let project = selectedProject else { return false }
+        if let last = lastActivationRefreshAt, now.timeIntervalSince(last) < minimumInterval {
+            return false
+        }
+        lastActivationRefreshAt = now
+        projectRefreshTask?.cancel()
+        projectRefreshTask = Task { [weak self] in
+            await self?.refreshProject(project)
+        }
+        return true
     }
 
     func refreshProject(_ project: Project) async {
@@ -2482,38 +2497,44 @@ struct FileTree: View {
 struct EmptyWorkspaceView: View {
     @ObservedObject var model: WorkbenchModel
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.10))
-                        .frame(width: 64, height: 64)
-                    Image(systemName: "folder.badge.plus")
-                        .font(.system(size: 28, weight: .light))
-                        .foregroundStyle(Color.accentColor)
-                }
+        VStack(spacing: 14) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.accentColor.opacity(0.10))
+                    .frame(width: 56, height: 56)
+                Image(systemName: "folder.badge.plus")
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(Color.accentColor)
+            }
+            VStack(spacing: 4) {
                 Text(Copy.t("打开一个项目开始", "Open a project to get started", language: model.language))
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                 Text(Copy.t("项目文件、Git 和运行命令会显示在这里", "Files, Git, and run commands will appear here", language: model.language))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Button(Copy.t("打开项目", "Open Project", language: model.language)) { model.addProject() }
-                        .buttonStyle(.borderedProminent)
-                    Button(Copy.t("克隆仓库", "Clone Repository", language: model.language)) { model.showCloneSheet = true }
-                        .buttonStyle(.bordered)
+            }
+            HStack(spacing: 8) {
+                Button(Copy.t("打开项目", "Open Project", language: model.language)) { model.addProject() }
+                    .buttonStyle(.borderedProminent)
+                Button(Copy.t("克隆仓库", "Clone Repository", language: model.language)) { model.showCloneSheet = true }
+                    .buttonStyle(.bordered)
+            }
+            .controlSize(.regular)
+            .padding(.top, 2)
+
+            HStack(spacing: 16) {
+                HStack(spacing: 5) {
+                    WorkbenchKeycap(text: "⌘O")
+                    Text(Copy.t("打开本地项目", "Open local project", language: model.language))
                 }
-                .controlSize(.small)
-                .padding(.top, 4)
+                HStack(spacing: 5) {
+                    WorkbenchKeycap(text: "⌘K")
+                    Text(Copy.t("命令面板", "Command palette", language: model.language))
+                }
             }
-            .padding(.horizontal, 28)
-            .padding(.vertical, 26)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(0.06), radius: 18, y: 8)
+            .font(.system(size: 11))
+            .foregroundStyle(.tertiary)
+            .padding(.top, 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(WorkbenchChrome.editor)

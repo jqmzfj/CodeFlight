@@ -182,7 +182,8 @@ private struct TerminalTab: View {
                 }.padding(.vertical, 7)
             }.buttonStyle(.plain)
                 .accessibilityValue(selected ? Copy.t("已选中", "Selected", language: language) : "")
-            Button(action: close) { Image(systemName: "xmark").font(.system(size: 9)).frame(width: 18, height: 18) }.buttonStyle(.plain)
+            Button(action: close) { Image(systemName: "xmark").font(.system(size: 8.5, weight: .medium)) }
+                .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
                 .help(Copy.t("关闭会话", "Close Session", language: language))
                 .accessibilityLabel(Copy.t("关闭会话", "Close Session", language: language) + " " + session.title)
                 .opacity(hovering || selected ? 1 : 0)
@@ -224,16 +225,23 @@ struct TerminalTool: View {
                         }
                     }
                 }
-                Button { if let project = model.selectedProject { terminals.add(project: project) } } label: { Image(systemName: "plus") }
-                    .buttonStyle(.plain).disabled(model.selectedProjectID == nil).padding(.horizontal, 12)
-                    .help(Copy.t("新建终端", "New Terminal", language: model.language))
-                Button(action: onHide) { Image(systemName: "xmark") }.buttonStyle(.plain).foregroundStyle(.secondary).padding(.trailing, 12)
-                    .help(Copy.t("隐藏工具窗口", "Hide tool window", language: model.language))
+                Button { if let project = model.selectedProject { terminals.add(project: project) } } label: {
+                    Image(systemName: "plus").font(.system(size: 11))
+                }
+                .buttonStyle(WorkbenchIconButtonStyle())
+                .disabled(model.selectedProjectID == nil)
+                .padding(.horizontal, 4)
+                .help(Copy.t("新建终端", "New Terminal", language: model.language))
+                Button(action: onHide) {
+                    Image(systemName: "xmark").font(.system(size: 10))
+                }
+                .buttonStyle(WorkbenchIconButtonStyle())
+                .padding(.trailing, 8)
+                .help(Copy.t("隐藏工具窗口", "Hide tool window", language: model.language))
             }
             .frame(height: WorkbenchChrome.rowHeight)
             .background(WorkbenchChrome.raised)
             .overlay(alignment: .bottom) { Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1) }
-            Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
             if let project = model.selectedProject {
                 if let session = sessions.first(where: { $0.id == terminals.selection[project.id] }) ?? sessions.last {
                     TerminalSurface(session: session, language: model.language).id(session.id)

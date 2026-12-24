@@ -4,6 +4,15 @@ import AppKit
 enum PaletteCommand: String, CaseIterable {
     case open, refresh, run, stop, stage, pull, push, settings
     var requiresProject: Bool { self != .open && self != .settings }
+    var shortcut: String? {
+        switch self {
+        case .open: return "⌘O"
+        case .run: return "⌘R"
+        case .stop: return "⌘."
+        case .settings: return "⌘,"
+        default: return nil
+        }
+    }
 }
 
 struct PaletteAction: Identifiable, Equatable {
@@ -84,7 +93,7 @@ struct CommandPaletteView: View {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 PaletteQueryField(value: $query, placeholder: text("输入命令或操作", "Type a command or action"), move: move, submit: submit, cancel: { model.showCommandPalette = false })
                     .frame(height: 24)
-                Text("esc").font(.caption.monospaced()).foregroundStyle(.tertiary)
+                WorkbenchKeycap(text: "esc")
             }.padding(14)
             Divider()
             ScrollViewReader { proxy in
@@ -99,11 +108,13 @@ struct CommandPaletteView: View {
                                         Image(systemName: action.icon).frame(width: 20).foregroundStyle(action.enabled ? Color.accentColor : Color.secondary)
                                         Text(action.title).lineLimit(1).truncationMode(.middle)
                                         Spacer(minLength: 8)
+                                        if let shortcut = action.id.shortcut {
+                                            WorkbenchKeycap(text: shortcut)
+                                        }
                                         if selected == action.id { Image(systemName: "return").font(.caption).foregroundStyle(.secondary) }
-                                    }.font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 9)
+                                    }.font(.system(size: 12)).padding(.horizontal, 10).padding(.vertical, 8)
                                         .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(selected == action.id ? Color.accentColor.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 5))
-                                        .contentShape(Rectangle())
+                                        .workbenchRowHover(selected: selected == action.id)
                                 }.buttonStyle(.plain).disabled(!action.enabled).opacity(action.enabled ? 1 : 0.45)
                                     .accessibilityAddTraits(selected == action.id ? .isSelected : [])
                                     .help(action.title).id(action.id)

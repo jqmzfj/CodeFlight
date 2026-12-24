@@ -23,7 +23,6 @@ struct WorkbenchView: View {
     @State private var gitHistoryRevision = UUID()
     @State private var showGitOperations = false
     @State private var sidebarVisible = true
-    @State private var settingsHovering = false
     @State private var sidebarWidth: CGFloat = 252
     @State private var toolRailWidth: CGFloat = 44
     @State private var bottomToolHeight: CGFloat = 180
@@ -134,7 +133,7 @@ struct WorkbenchView: View {
                     HStack {
                         Label(Copy.t("操作未完成", "Operation failed", language: model.language), systemImage: "exclamationmark.circle").font(.system(size: 12, weight: .semibold)).foregroundStyle(.orange)
                         Spacer()
-                        Button { model.errorMessage = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain).help(Copy.t("关闭提示", "Dismiss", language: model.language))
+                        Button { model.errorMessage = nil } label: { Image(systemName: "xmark").font(.system(size: 9.5)) }.buttonStyle(WorkbenchIconButtonStyle(size: 20, cornerRadius: 4)).help(Copy.t("关闭提示", "Dismiss", language: model.language))
                     }
                     Text(error).font(.system(size: 11)).lineLimit(3).textSelection(.enabled)
                     Button(Copy.t("查看详细信息", "Show details", language: model.language)) {
@@ -147,6 +146,9 @@ struct WorkbenchView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: WorkbenchLayout.didReset)) { _ in resetLayoutState() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            model.refreshOnAppActivationIfNeeded()
+        }
         .onChange(of: sidebarWidth) { _ in UserDefaults.standard.set(sidebarWidth, forKey: "sidebarWidth") }
         .onChange(of: toolRailWidth) { value in UserDefaults.standard.set(min(72, max(36, value)), forKey: "layout.toolRailWidth") }
         .onChange(of: bottomToolHeight) { _ in UserDefaults.standard.set(bottomToolHeight, forKey: "bottomToolHeight") }
@@ -268,8 +270,7 @@ struct WorkbenchView: View {
                     Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(.secondary)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 3.5)
-                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
+                .workbenchChipSurface()
             }.buttonStyle(.plain).accessibilityLabel(Copy.t("切换与管理分支", "Switch and manage branches", language: model.language))
                 .accessibilityValue(model.gitBranch)
                 .help(model.gitBranch.isEmpty ? Copy.t("切换与管理分支", "Switch and manage branches", language: model.language) : model.gitBranch)
@@ -340,11 +341,11 @@ struct WorkbenchView: View {
                             Text(config.name).font(.system(size: 11)).lineLimit(1).truncationMode(.middle)
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .contentShape(Rectangle())
-                        .background(config.id == model.selectedRunConfigurationID ? Color.accentColor.opacity(0.08) : Color.clear)
+                        .padding(.horizontal, 8).padding(.vertical, 6)
+                        .workbenchRowHover(selected: config.id == model.selectedRunConfigurationID)
                     }
                     .buttonStyle(.plain)
+                    .padding(.horizontal, 6)
                     .help(config.command)
                 }
                 Divider().padding(.vertical, 4)
@@ -354,17 +355,23 @@ struct WorkbenchView: View {
                 model.redetectRunConfigurations()
             } label: {
                 Label(Copy.t("重新自动检测配置", "Detect run configurations", language: model.language), systemImage: "arrow.clockwise")
-                    .padding(.horizontal, 12).padding(.vertical, 6).contentShape(Rectangle())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .workbenchRowHover()
             }
             .buttonStyle(.plain)
+            .padding(.horizontal, 6)
             Button {
                 showRunConfigurations = false
                 model.showRunSettings = true
             } label: {
                 Label(Copy.t("编辑运行配置…", "Edit configurations…", language: model.language), systemImage: "slider.horizontal.3")
-                    .padding(.horizontal, 12).padding(.vertical, 6).contentShape(Rectangle())
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8).padding(.vertical, 6)
+                    .workbenchRowHover()
             }
             .buttonStyle(.plain)
+            .padding(.horizontal, 6)
         }
         .font(.system(size: 11))
         .padding(.vertical, 4)
@@ -385,11 +392,8 @@ struct WorkbenchView: View {
                         Button { model.addProject() } label: {
                             Image(systemName: "plus")
                                 .font(.system(size: 11, weight: .semibold))
-                                .frame(width: 28, height: 28)
-                                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(WorkbenchIconButtonStyle(size: 26, cornerRadius: 6))
                         .accessibilityLabel(Copy.t("添加项目", "Add project", language: model.language))
                         .help(Copy.t("添加项目", "Add project", language: model.language))
                         .contextMenu {
@@ -414,7 +418,7 @@ struct WorkbenchView: View {
         VStack(spacing: 0) {
             VStack(spacing: 4) {
                 Button { if topPanel == .files { sidebarVisible.toggle() } else { topPanel = .files; sidebarVisible = true } } label: { WorkbenchRailIcon(kind: .files) }.buttonStyle(RailButtonStyle(active: topPanel == .files && sidebarVisible)).accessibilityLabel(Copy.t("项目文件 ⌘1", "Project ⌘1", language: model.language)).help(Copy.t("项目文件 ⌘1", "Project ⌘1", language: model.language))
-                Button { if topPanel == .git { sidebarVisible.toggle() } else { topPanel = .git; sidebarVisible = true } } label: { WorkbenchRailIcon(kind: .commit) }.buttonStyle(RailButtonStyle(active: topPanel == .git && sidebarVisible)).accessibilityLabel(Copy.t("提交 ⌘0", "Commit ⌘0", language: model.language)).help(Copy.t("提交 ⌘0", "Commit ⌘0", language: model.language)).keyboardShortcut("0", modifiers: .command)
+                Button { if topPanel == .git { sidebarVisible.toggle() } else { topPanel = .git; sidebarVisible = true } } label: { WorkbenchRailIcon(kind: .commit) }.buttonStyle(RailButtonStyle(active: topPanel == .git && sidebarVisible)).accessibilityLabel(Copy.t("提交 ⌘0", "Commit ⌘0", language: model.language)).help(Copy.t("提交 ⌘0", "Commit ⌘0", language: model.language))
             }
             Spacer(minLength: 16)
             VStack(spacing: 4) {
@@ -524,9 +528,12 @@ struct WorkbenchView: View {
                 HStack {
                     Text(Copy.t("项目导航", "Project Navigator", language: model.language)).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                     Spacer()
-                    Button { if let project = model.selectedProject { Task { await model.refreshProject(project) } } } label: { Image(systemName: "arrow.clockwise") }
-                        .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(Copy.t("刷新文件", "Refresh files", language: model.language)).help(Copy.t("刷新文件", "Refresh files", language: model.language))
-                }.padding(.horizontal, 12).frame(height: WorkbenchChrome.rowHeight)
+                    Button { if let project = model.selectedProject { Task { await model.refreshProject(project) } } } label: {
+                        Image(systemName: "arrow.clockwise").font(.system(size: 11))
+                    }
+                    .buttonStyle(WorkbenchIconButtonStyle())
+                    .accessibilityLabel(Copy.t("刷新文件", "Refresh files", language: model.language)).help(Copy.t("刷新文件", "Refresh files", language: model.language))
+                }.padding(.horizontal, 10).frame(height: WorkbenchChrome.rowHeight).background(WorkbenchChrome.raised)
                 Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
                 if let project = model.selectedProject {
                     VStack(alignment: .leading, spacing: 2) {
@@ -551,13 +558,26 @@ struct WorkbenchView: View {
                 }
                 Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
                 HStack(spacing: 6) {
-                    Image(systemName: "line.3.horizontal.decrease").foregroundStyle(.secondary)
+                    Image(systemName: "line.3.horizontal.decrease").font(.system(size: 10)).foregroundStyle(.secondary)
                     TextField(Copy.t("筛选文件", "Filter files", language: model.language), text: $fileSearch)
                         .textFieldStyle(.plain)
                         .focused($fileSearchFocused)
                         .onExitCommand { fileSearchFocused = false }
-                    if !fileSearch.isEmpty { Button { fileSearch = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain).foregroundStyle(.secondary) }
-                }.font(.system(size: 11)).padding(.horizontal, 10).frame(height: WorkbenchChrome.rowHeight)
+                    if !fileSearch.isEmpty {
+                        Button { fileSearch = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 11)) }
+                            .buttonStyle(.plain).foregroundStyle(.secondary)
+                    }
+                }
+                .font(.system(size: 11))
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(fileSearchFocused ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: 0.75)
+                )
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
             }.background(WorkbenchChrome.panel)
         } else {
             GitChangesPanel(model: model).background(WorkbenchChrome.panel)
@@ -566,8 +586,7 @@ struct WorkbenchView: View {
 
     @ViewBuilder private var bottomToolWindow: some View {
         if bottomToolExpanded {
-            VStack(spacing: 0) {
-                Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
+            floatingPane(
                 Group {
                     switch bottomTool {
                     case .console:
@@ -581,7 +600,7 @@ struct WorkbenchView: View {
                     }
                 }
                 .background(WorkbenchChrome.panel)
-            }
+            )
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else { Color.clear.frame(height: 0).transition(.opacity) }
     }
@@ -595,77 +614,107 @@ struct WorkbenchView: View {
 
     private var editorTabs: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 8) {
+            HStack(spacing: 7) {
                 Image(systemName: model.selectedFile.isEmpty ? "doc" : fileIcon(for: model.selectedFile))
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(model.selectedFile.isEmpty ? .tertiary : .secondary)
                     .accessibilityHidden(true)
                 Text(model.selectedFile.isEmpty ? Copy.t("未打开文件", "No file open", language: model.language) : displayFileName)
-                    .font(.system(size: 11)).foregroundStyle(model.selectedFile.isEmpty ? .secondary : .primary)
+                    .font(.system(size: 11, weight: model.selectedFile.isEmpty ? .regular : .medium))
+                    .foregroundStyle(model.selectedFile.isEmpty ? .secondary : .primary)
                     .lineLimit(1).truncationMode(.middle)
                     .help(model.selectedFile)
                 if !model.selectedFile.isEmpty {
                     Button { model.closePreview() } label: {
-                        Image(systemName: "xmark").font(.system(size: 9)).frame(width: 18, height: 24)
-                    }.buttonStyle(.plain).foregroundStyle(.secondary)
-                        .accessibilityLabel(Copy.t("关闭文件", "Close file", language: model.language))
-                        .help(Copy.t("关闭文件", "Close file", language: model.language))
-                }
-            }.padding(.horizontal, 12).frame(height: WorkbenchChrome.rowHeight)
-                .background(WorkbenchChrome.raised)
-                .contextMenu {
-                    if !model.selectedFile.isEmpty {
-                        Button(Copy.t("复制完整路径", "Copy Full Path", language: model.language)) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(model.selectedFile, forType: .string)
-                        }
-                        Button(Copy.t("在 Finder 中显示", "Reveal in Finder", language: model.language)) {
-                            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.selectedFile)])
-                        }
-                        Divider()
+                        Image(systemName: "xmark").font(.system(size: 8.5, weight: .medium))
                     }
-                    Button(Copy.t("关闭文件", "Close File", language: model.language)) { model.closePreview() }
-                        .disabled(model.selectedFile.isEmpty)
+                    .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
+                    .accessibilityLabel(Copy.t("关闭文件", "Close file", language: model.language))
+                    .help(Copy.t("关闭文件", "Close file", language: model.language))
                 }
+            }
+            .padding(.leading, 12)
+            .padding(.trailing, model.selectedFile.isEmpty ? 12 : 6)
+            .frame(height: WorkbenchChrome.rowHeight)
+            .background(model.selectedFile.isEmpty ? Color.clear : WorkbenchChrome.editor)
+            .overlay(alignment: .bottom) {
+                if !model.selectedFile.isEmpty {
+                    Rectangle().fill(Color.accentColor.opacity(0.75)).frame(height: 2)
+                }
+            }
+            .overlay(alignment: .trailing) {
+                if !model.selectedFile.isEmpty {
+                    Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1)
+                }
+            }
+            .contextMenu {
+                if !model.selectedFile.isEmpty {
+                    Button(Copy.t("复制完整路径", "Copy Full Path", language: model.language)) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(model.selectedFile, forType: .string)
+                    }
+                    Button(Copy.t("在 Finder 中显示", "Reveal in Finder", language: model.language)) {
+                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.selectedFile)])
+                    }
+                    Divider()
+                }
+                Button(Copy.t("关闭文件", "Close File", language: model.language)) { model.closePreview() }
+                    .disabled(model.selectedFile.isEmpty)
+            }
             Spacer(minLength: 8)
             if showEditorSearch && canSearchPreview {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     TextField(Copy.t("搜索当前文件", "Find in file", language: model.language), text: $editorSearch)
                         .textFieldStyle(.plain).font(.system(size: 11))
-                        .frame(minWidth: 70, idealWidth: 140, maxWidth: 170)
+                        .frame(minWidth: 80, idealWidth: 140, maxWidth: 170)
                         .focused($editorSearchFocused)
                         .onAppear { DispatchQueue.main.async { editorSearchFocused = true } }
                         .onExitCommand { closeEditorSearch() }
                         .onSubmit { navigateSearch(.next) }
                     if !editorSearch.isEmpty {
                         FileSearchCount(content: model.filePreviewDocument?.kind == .empty ? "" : searchableDocument?.text, query: editorSearch, language: model.language)
-                        Button { navigateSearch(.previous) } label: { Image(systemName: "chevron.up").font(.system(size: 10)).frame(width: 18, height: 24) }
-                            .buttonStyle(.plain).accessibilityLabel(Copy.t("上一个匹配", "Previous match", language: model.language))
+                        Button { navigateSearch(.previous) } label: { Image(systemName: "chevron.up").font(.system(size: 9.5)) }
+                            .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
+                            .accessibilityLabel(Copy.t("上一个匹配", "Previous match", language: model.language))
                             .help(Copy.t("上一个匹配 ⇧⌘G", "Previous match ⇧⌘G", language: model.language))
                             .keyboardShortcut("g", modifiers: [.command, .shift])
                             .disabled(searchableDocument == nil)
-                        Button { navigateSearch(.next) } label: { Image(systemName: "chevron.down").font(.system(size: 10)).frame(width: 18, height: 24) }
-                            .buttonStyle(.plain).accessibilityLabel(Copy.t("下一个匹配", "Next match", language: model.language))
+                        Button { navigateSearch(.next) } label: { Image(systemName: "chevron.down").font(.system(size: 9.5)) }
+                            .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
+                            .accessibilityLabel(Copy.t("下一个匹配", "Next match", language: model.language))
                             .help(Copy.t("下一个匹配 ⌘G", "Next match ⌘G", language: model.language))
                             .keyboardShortcut("g", modifiers: .command)
                             .disabled(searchableDocument == nil)
                     }
-                    Button(action: closeEditorSearch) { Image(systemName: "xmark").font(.system(size: 9)).frame(width: 18, height: 24) }
-                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                    Button(action: closeEditorSearch) { Image(systemName: "xmark").font(.system(size: 8.5)) }
+                        .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
                         .accessibilityLabel(Copy.t("关闭搜索", "Close search", language: model.language))
-                }.padding(.horizontal, 8)
+                }
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .strokeBorder(editorSearchFocused ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 0.75)
+                )
+                .padding(.trailing, 4)
             }
-                Button {
-                    guard canSearchPreview else { return }
-                    if showEditorSearch { editorSearchFocused = true } else { showEditorSearch = true }
-                } label: { Image(systemName: "magnifyingglass") }
-                    .buttonStyle(.plain).foregroundStyle(.secondary).padding(.trailing, 12)
-                    .accessibilityLabel(Copy.t("搜索当前文件", "Find in file", language: model.language))
-                    .help(Copy.t("搜索当前文件 ⌘F", "Find in file ⌘F", language: model.language))
-                    .keyboardShortcut("f", modifiers: .command)
-                    .disabled(!canSearchPreview)
+            Button {
+                guard canSearchPreview else { return }
+                if showEditorSearch { editorSearchFocused = true } else { showEditorSearch = true }
+            } label: { Image(systemName: "magnifyingglass").font(.system(size: 11)) }
+                .buttonStyle(WorkbenchIconButtonStyle())
+                .padding(.trailing, 8)
+                .accessibilityLabel(Copy.t("搜索当前文件", "Find in file", language: model.language))
+                .help(Copy.t("搜索当前文件 ⌘F", "Find in file ⌘F", language: model.language))
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(!canSearchPreview)
         }
         .frame(height: WorkbenchChrome.rowHeight)
         .background(WorkbenchChrome.raised)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
+        }
     }
 
     private func navigateSearch(_ direction: FileSearchNavigation.Direction) {
@@ -699,7 +748,61 @@ struct WorkbenchView: View {
     }
 
     private var statusBar: some View {
-        HStack { Text(model.selectedFile.isEmpty ? "" : "UTF-8"); Text(fileLanguageLabel); if !model.gitLastResult.isEmpty { Text(model.gitLastResult).lineLimit(1).truncationMode(.tail).frame(maxWidth: 360, alignment: .leading).help(model.selectedGitConsoleEntry?.output ?? "") }; Spacer(); if !model.selectedFile.isEmpty { Text(model.diffContent.isEmpty ? (searchableDocument != nil || model.filePreviewDocument?.kind == .empty ? Copy.t("\(fileLineCount) 行", "\(fileLineCount) lines", language: model.language) : "—") : Copy.t("差异", "Diff", language: model.language)) }; Text(Copy.t("⌘K  命令面板", "⌘K  Command palette", language: model.language)); Text(Copy.t("⌘R  运行", "⌘R  Run", language: model.language)) }.font(.system(size: 10)).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 6).background(WorkbenchChrome.canvas)
+        HStack(spacing: 10) {
+            if !model.selectedFile.isEmpty {
+                Text("UTF-8")
+                if !fileLanguageLabel.isEmpty {
+                    Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
+                    Text(fileLanguageLabel)
+                }
+            }
+            if !model.gitLastResult.isEmpty {
+                if !model.selectedFile.isEmpty {
+                    Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
+                }
+                Button {
+                    showGitOperations = true
+                    revealBottomTool(.gitTree)
+                } label: {
+                    Text(model.gitLastResult)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .frame(maxWidth: 360, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+                .help(model.selectedGitConsoleEntry?.output ?? model.gitLastResult)
+            }
+            Spacer(minLength: 8)
+            if !model.selectedFile.isEmpty {
+                Text(model.diffContent.isEmpty ? (searchableDocument != nil || model.filePreviewDocument?.kind == .empty ? Copy.t("\(fileLineCount) 行", "\(fileLineCount) lines", language: model.language) : "—") : Copy.t("差异", "Diff", language: model.language))
+                    .monospacedDigit()
+                Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
+            }
+            Button { model.showCommandPalette = true } label: {
+                HStack(spacing: 4) {
+                    WorkbenchKeycap(text: "⌘K")
+                    Text(Copy.t("命令面板", "Command palette", language: model.language))
+                }
+            }
+            .buttonStyle(.plain)
+            .help(Copy.t("打开命令面板 ⌘K", "Open command palette ⌘K", language: model.language))
+
+            if model.selectedProjectID != nil {
+                Button { model.runSelectedConfiguration() } label: {
+                    HStack(spacing: 4) {
+                        WorkbenchKeycap(text: "⌘R")
+                        Text(Copy.t("运行", "Run", language: model.language))
+                    }
+                }
+                .buttonStyle(.plain)
+                .help(Copy.t("运行当前配置 ⌘R", "Run current configuration ⌘R", language: model.language))
+            }
+        }
+        .font(.system(size: 10))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .frame(height: 24)
+        .background(WorkbenchChrome.canvas)
     }
 
     private var fileLanguageLabel: String {
@@ -761,12 +864,9 @@ struct ProjectTab: View {
 
             Button(action: onClose) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 9))
-                    .frame(width: 18, height: 24)
-                    .contentShape(Rectangle())
+                    .font(.system(size: 8.5, weight: .medium))
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
             .opacity(hovering || active ? 1 : 0)
             .help(Copy.t("关闭项目", "Close project", language: language))
             .accessibilityLabel(Copy.t("关闭项目 ", "Close project ", language: language) + project.name)
@@ -794,21 +894,31 @@ struct WorkbenchToolTab: View {
     let title: String
     let selected: Bool
     let action: () -> Void
+    @State private var hovering = false
 
     var body: some View {
         Button(action: action) {
-            Text(title).font(.system(size: 11, weight: selected ? .medium : .regular))
-                .padding(.horizontal, 9).frame(height: 24)
-        }.buttonStyle(.plain)
-            .foregroundStyle(selected ? .primary : .secondary)
-            .background(selected ? WorkbenchChrome.selectedSurface : .clear, in: RoundedRectangle(cornerRadius: 5))
-            .overlay {
-                if selected {
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(WorkbenchChrome.selectedBorder.opacity(0.7), lineWidth: 0.5)
-                }
+            Text(title)
+                .font(.system(size: 11, weight: selected ? .medium : .regular))
+                .padding(.horizontal, 8)
+                .frame(height: 22)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(selected ? Color.primary : (hovering ? Color.primary.opacity(0.85) : Color.secondary))
+        .background(
+            selected ? WorkbenchChrome.selectedSurface : (hovering ? Color.primary.opacity(0.055) : .clear),
+            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+        )
+        .overlay {
+            if selected {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .strokeBorder(WorkbenchChrome.selectedBorder.opacity(0.75), lineWidth: 0.5)
             }
-            .contentShape(RoundedRectangle(cornerRadius: 5))
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(.easeOut(duration: 0.12), value: selected)
     }
 }
 

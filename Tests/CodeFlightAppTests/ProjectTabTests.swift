@@ -101,4 +101,29 @@ final class ProjectTabTests: XCTestCase {
         XCTAssertEqual(model.gitChanges.first?.path, "FileB.swift")
         XCTAssertEqual(model.gitCommits.first?.hash, "222222")
     }
+
+    @MainActor
+    func testAppActivationRefreshIsThrottledAndSkipsBusyOrEmptyStates() {
+        let model = WorkbenchModel(restoringSession: false)
+        let base = Date(timeIntervalSince1970: 1_700_000_000)
+
+        // No project selected -> skipped
+        XCTAssertFalse(model.refreshOnAppActivationIfNeeded(now: base))
+
+        let project = Project(name: "demo", path: "/nonexistent/codeflight-activation-test/" + UUID().uuidString)
+        model.projects = [project]
+        model.selectedProjectID = project.id
+
+        // While loading -> skipped
+        model.isLoading = true
+        XCTAssertFalse(model.refreshOnAppActivationIfNeeded(now: base))
+        model.isLoading = false
+
+        // First activation triggers refresh
+        XCTAssertTrue(model.refreshOnAppActivationIfNeeded(now: base))
+        // Immediate second activation within throttle window -> skipped
+        XCTAssertFalse(model.refreshOnAppActivationIfNeeded(now: base.addingTimeInterval(1.0)))
+        // Activation after throttle window -> allowed
+        XCTAssertTrue(model.refreshOnAppActivationIfNeeded(now: base.addingTimeInterval(3.0)))
+    }
 }

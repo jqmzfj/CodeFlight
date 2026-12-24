@@ -98,45 +98,24 @@ struct GitChangesPanel: View {
 
     private var topBar: some View {
         HStack(spacing: 4) {
-            Button {
-                activeTab = .commit
-            } label: {
-                let count = model.gitChanges.count
-                Text(count > 0 ? "\(text("提交", "Commit")) \(count)" : text("提交", "Commit"))
-                    .font(.system(size: 11, weight: activeTab == .commit ? .medium : .regular))
-                    .foregroundStyle(activeTab == .commit ? Color.primary : Color.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(activeTab == .commit ? Color.primary.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            }
-            .buttonStyle(.plain)
+            let commitCount = model.gitChanges.count
+            WorkbenchToolTab(
+                title: commitCount > 0 ? "\(text("提交", "Commit")) \(commitCount)" : text("提交", "Commit"),
+                selected: activeTab == .commit
+            ) { activeTab = .commit }
 
-            Button {
-                activeTab = .shelf
-            } label: {
-                let shelfCount = shelfItems.count
-                Text(shelfCount > 0 ? "\(text("搁置", "Shelf")) \(shelfCount)" : text("搁置", "Shelf"))
-                    .font(.system(size: 11, weight: activeTab == .shelf ? .medium : .regular))
-                    .foregroundStyle(activeTab == .shelf ? Color.primary : Color.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(activeTab == .shelf ? Color.primary.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            }
-            .buttonStyle(.plain)
+            let shelfCount = shelfItems.count
+            WorkbenchToolTab(
+                title: shelfCount > 0 ? "\(text("搁置", "Shelf")) \(shelfCount)" : text("搁置", "Shelf"),
+                selected: activeTab == .shelf
+            ) { activeTab = .shelf }
             .help(text("管理搁置更改 (Shelf)", "Manage shelved changes"))
 
-            Button {
-                activeTab = .stash
-            } label: {
-                let stashCount = model.gitStashes.count
-                Text(stashCount > 0 ? "\(text("储藏", "Stash")) \(stashCount)" : text("储藏", "Stash"))
-                    .font(.system(size: 11, weight: activeTab == .stash ? .medium : .regular))
-                    .foregroundStyle(activeTab == .stash ? Color.primary : Color.secondary)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(activeTab == .stash ? Color.primary.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            }
-            .buttonStyle(.plain)
+            let stashCount = model.gitStashes.count
+            WorkbenchToolTab(
+                title: stashCount > 0 ? "\(text("储藏", "Stash")) \(stashCount)" : text("储藏", "Stash"),
+                selected: activeTab == .stash
+            ) { activeTab = .stash }
             .help(text("管理储藏 (Stash)", "Manage stashes"))
 
             Spacer()
@@ -159,26 +138,28 @@ struct GitChangesPanel: View {
             .fixedSize()
             .disabled(model.isGitBusy || !model.isGitRepository)
         }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(WorkbenchChrome.panel)
+        .padding(.horizontal, 8)
+        .frame(height: WorkbenchChrome.rowHeight)
+        .background(WorkbenchChrome.raised)
     }
 
     private var actionToolbar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             Button {
                 if let project = model.selectedProject { Task { await model.refreshProject(project) } }
             } label: {
-                Image(systemName: "arrow.clockwise")
+                Image(systemName: "arrow.clockwise").font(.system(size: 11))
             }
+            .buttonStyle(WorkbenchIconButtonStyle())
             .help(text("刷新", "Refresh"))
 
             let discardables = targets(.discard, selected: selection)
             Button {
                 if !discardables.isEmpty { model.gitBatchFileAction(.discard, changes: discardables) }
             } label: {
-                Image(systemName: "arrow.uturn.backward")
+                Image(systemName: "arrow.uturn.backward").font(.system(size: 11))
             }
+            .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(discardables.isEmpty || model.isGitBusy)
             .help(text("回滚所选工作区修改…", "Rollback selected working changes…"))
 
@@ -187,33 +168,37 @@ struct GitChangesPanel: View {
                     model.openDiff(change, staged: first.staged)
                 }
             } label: {
-                Image(systemName: "arrow.left.arrow.right")
+                Image(systemName: "arrow.left.arrow.right").font(.system(size: 11))
             }
+            .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(selection.isEmpty)
             .help(text("显示差异", "Show diff"))
 
             Button {
                 model.gitAction(.pull)
             } label: {
-                Image(systemName: "arrow.down.to.line")
+                Image(systemName: "arrow.down.to.line").font(.system(size: 11))
             }
+            .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(model.isGitBusy)
             .help(text("拉取更改", "Pull changes"))
 
             Menu {
                 Toggle(text("自动暂存更改", "Auto stage"), isOn: .constant(true))
             } label: {
-                Image(systemName: "eye")
+                Image(systemName: "eye").font(.system(size: 11))
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
+            .foregroundStyle(.secondary)
             .help(text("查看选项", "View options"))
 
             Button {
                 syncSelection()
             } label: {
-                Image(systemName: "scope")
+                Image(systemName: "scope").font(.system(size: 11))
             }
+            .buttonStyle(WorkbenchIconButtonStyle())
             .help(text("定位当前文件", "Select current file"))
 
             Spacer()
@@ -224,8 +209,9 @@ struct GitChangesPanel: View {
                 untrackedExpanded = true
                 conflictsExpanded = true
             } label: {
-                Image(systemName: "arrow.up.and.down")
+                Image(systemName: "arrow.up.and.down").font(.system(size: 10.5))
             }
+            .buttonStyle(WorkbenchIconButtonStyle())
             .help(text("全部展开", "Expand all"))
 
             Button {
@@ -234,15 +220,13 @@ struct GitChangesPanel: View {
                 untrackedExpanded = false
                 conflictsExpanded = false
             } label: {
-                Image(systemName: "arrow.down.and.line.horizontal.and.arrow.up")
+                Image(systemName: "arrow.down.and.line.horizontal.and.arrow.up").font(.system(size: 10.5))
             }
+            .buttonStyle(WorkbenchIconButtonStyle())
             .help(text("全部折叠", "Collapse all"))
         }
-        .buttonStyle(.plain)
-        .font(.system(size: 11))
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 10)
-        .frame(height: 24)
+        .padding(.horizontal, 8)
+        .frame(height: 28)
         .background(WorkbenchChrome.panel)
     }
 
@@ -672,42 +656,57 @@ struct GitChangesPanel: View {
 
     private func loadShelves() {
         guard let dir = shelfDirectory else { shelfItems = []; return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles) else {
-            shelfItems = []
-            return
-        }
-        var items: [GitShelfItem] = []
-        for file in files where file.pathExtension == "patch" || file.pathExtension == "diff" {
-            let attrs = try? file.resourceValues(forKeys: [.contentModificationDateKey])
-            let date = attrs?.contentModificationDate ?? Date()
-            let rawName = file.deletingPathExtension().lastPathComponent
-            let displayName: String
-            if let underscoreIdx = rawName.firstIndex(of: "_") {
-                displayName = String(rawName[rawName.index(after: underscoreIdx)...]).replacingOccurrences(of: "_", with: " ")
-            } else {
-                displayName = rawName.replacingOccurrences(of: "_", with: " ")
+        let projectID = model.selectedProjectID
+        Task {
+            let items: [GitShelfItem] = await Task.detached(priority: .utility) {
+                guard FileManager.default.fileExists(atPath: dir.path),
+                      let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: .skipsHiddenFiles) else {
+                    return []
+                }
+                var loaded: [GitShelfItem] = []
+                for file in files where file.pathExtension == "patch" || file.pathExtension == "diff" {
+                    let attrs = try? file.resourceValues(forKeys: [.contentModificationDateKey])
+                    let date = attrs?.contentModificationDate ?? Date()
+                    let rawName = file.deletingPathExtension().lastPathComponent
+                    let displayName: String
+                    if let underscoreIdx = rawName.firstIndex(of: "_") {
+                        displayName = String(rawName[rawName.index(after: underscoreIdx)...]).replacingOccurrences(of: "_", with: " ")
+                    } else {
+                        displayName = rawName.replacingOccurrences(of: "_", with: " ")
+                    }
+                    loaded.append(GitShelfItem(id: file.lastPathComponent, name: displayName.isEmpty ? rawName : displayName, date: date, path: file.path))
+                }
+                loaded.sort { $0.date > $1.date }
+                return loaded
+            }.value
+            guard model.selectedProjectID == projectID else { return }
+            shelfItems = items
+            if selectedShelfID == nil || !items.contains(where: { $0.id == selectedShelfID }) {
+                selectedShelfID = items.first?.id
             }
-            items.append(GitShelfItem(id: file.lastPathComponent, name: displayName.isEmpty ? rawName : displayName, date: date, path: file.path))
-        }
-        items.sort { $0.date > $1.date }
-        shelfItems = items
-        if selectedShelfID == nil {
-            selectedShelfID = items.first?.id
-        }
-        if let id = selectedShelfID, let item = items.first(where: { $0.id == id }) {
-            loadShelfDiff(path: item.path)
+            if let id = selectedShelfID, let item = items.first(where: { $0.id == id }) {
+                loadShelfDiff(path: item.path)
+            } else {
+                shelfDiffText = ""
+            }
         }
     }
 
     private func loadShelfDiff(path: String) {
         loadingShelfDiff = true
-        if let text = try? String(contentsOfFile: path, encoding: .utf8) {
+        let expectedPath = path
+        Task {
+            let text = await Task.detached(priority: .utility) {
+                (try? String(contentsOfFile: expectedPath, encoding: .utf8)) ?? ""
+            }.value
+            guard let id = selectedShelfID,
+                  shelfItems.first(where: { $0.id == id })?.path == expectedPath else {
+                loadingShelfDiff = false
+                return
+            }
             shelfDiffText = text
-        } else {
-            shelfDiffText = ""
+            loadingShelfDiff = false
         }
-        loadingShelfDiff = false
     }
 
     private func createShelf(name: String, revert: Bool) {

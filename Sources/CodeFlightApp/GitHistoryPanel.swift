@@ -155,17 +155,17 @@ struct GitHistoryPanel: View {
                 model.gitAction(.pull)
             } label: {
                 HStack(spacing: 2) {
-                    Image(systemName: "arrow.down")
+                    Image(systemName: "arrow.down").font(.system(size: 10.5))
                     if let behind = model.gitTracking?.behind, behind > 0 {
                         Text("\(behind)")
                             .font(.system(size: 9, weight: .bold))
+                            .monospacedDigit()
                             .foregroundStyle(.orange)
                     }
                 }
-                .frame(height: 20)
+                .padding(.horizontal, 4)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(model.isGitBusy || !model.isGitRepository)
             .help(Copy.t("拉取远程更改 (Pull)", "Pull remote changes", language: model.language))
 
@@ -174,17 +174,17 @@ struct GitHistoryPanel: View {
                 model.gitAction(.push)
             } label: {
                 HStack(spacing: 2) {
-                    Image(systemName: "arrow.up")
+                    Image(systemName: "arrow.up").font(.system(size: 10.5))
                     if let ahead = model.gitTracking?.ahead, ahead > 0 {
                         Text("\(ahead)")
                             .font(.system(size: 9, weight: .bold))
+                            .monospacedDigit()
                             .foregroundStyle(Color.accentColor)
                     }
                 }
-                .frame(height: 20)
+                .padding(.horizontal, 4)
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(model.isGitBusy || !model.isGitRepository)
             .help(Copy.t("推送本地提交 (Push)", "Push local commits", language: model.language))
 
@@ -192,11 +192,9 @@ struct GitHistoryPanel: View {
             Button {
                 model.gitAction(.fetch)
             } label: {
-                Image(systemName: "arrow.clockwise.icloud")
-                    .frame(width: 20, height: 20)
+                Image(systemName: "arrow.clockwise.icloud").font(.system(size: 11))
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(model.isGitBusy || !model.isGitRepository)
             .help(Copy.t("获取远程更新 (Fetch)", "Fetch remote updates", language: model.language))
 
@@ -204,11 +202,9 @@ struct GitHistoryPanel: View {
             Button {
                 refreshRepository()
             } label: {
-                Image(systemName: "arrow.clockwise")
-                    .frame(width: 20, height: 20)
+                Image(systemName: "arrow.clockwise").font(.system(size: 10.5))
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(model.isGitBusy)
             .help(Copy.t("刷新", "Refresh", language: model.language))
 
@@ -229,36 +225,23 @@ struct GitHistoryPanel: View {
 
             if let onHide {
                 Button(action: onHide) {
-                    Image(systemName: "xmark")
+                    Image(systemName: "xmark").font(.system(size: 10))
                 }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .buttonStyle(WorkbenchIconButtonStyle())
                 .accessibilityLabel(Copy.t("隐藏工具窗口", "Hide tool window", language: model.language))
                 .help(Copy.t("隐藏工具窗口", "Hide tool window", language: model.language))
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: 28)
-        .background(WorkbenchChrome.panel)
+        .frame(height: WorkbenchChrome.rowHeight)
+        .background(WorkbenchChrome.raised)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
+        }
     }
 
     private func jetBrainsTab(title: String, selected: Bool, hasClose: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Text(title)
-                    .font(.system(size: 11, weight: selected ? .medium : .regular))
-                    .foregroundStyle(selected ? Color.primary : Color.secondary)
-                if hasClose && selected {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 8))
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(selected ? Color.primary.opacity(0.10) : Color.clear, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-        }
-        .buttonStyle(.plain)
+        WorkbenchToolTab(title: title, selected: selected, action: action)
     }
 
     private var dateFilterTitle: String {
@@ -282,21 +265,28 @@ struct GitHistoryPanel: View {
     }
 
     private func filterLabel(title: String, value: String, active: Bool, clear: @escaping () -> Void) -> some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 4) {
             Text("\(title): \(value)")
                 .lineLimit(1).truncationMode(.middle)
             if active {
-                Button(action: clear) { Image(systemName: "xmark").font(.system(size: 8)) }
+                Button(action: clear) { Image(systemName: "xmark").font(.system(size: 8, weight: .semibold)) }
                     .buttonStyle(.plain)
                     .help(text("清除筛选", "Clear filter"))
             } else {
-                Image(systemName: "chevron.down").font(.system(size: 7))
+                Image(systemName: "chevron.down").font(.system(size: 7, weight: .semibold))
             }
         }
-        .font(.system(size: 11))
+        .font(.system(size: 11, weight: active ? .medium : .regular))
         .foregroundStyle(active ? Color.accentColor : Color.secondary)
-        .padding(.horizontal, 6).padding(.vertical, 3)
-        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+        .padding(.horizontal, 7).padding(.vertical, 3.5)
+        .background(
+            active ? WorkbenchChrome.selectedSurface : Color.primary.opacity(0.045),
+            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .strokeBorder(active ? WorkbenchChrome.selectedBorder : Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
     }
 
     private func datePresetButton(_ preset: GitHistoryDateFilter.Preset, _ title: String) -> some View {
@@ -351,8 +341,11 @@ struct GitHistoryPanel: View {
                     }
                     .padding(.horizontal, 8).padding(.vertical, 3.5)
                     .frame(minWidth: 140, maxWidth: 200)
-                    .background(WorkbenchChrome.editor, in: Capsule())
-                    .overlay(Capsule().stroke(WorkbenchChrome.subtleDivider, lineWidth: 0.5))
+                    .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(focusedArea == .search ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 0.75)
+                    )
 
                     // Branch filter
                     Menu {

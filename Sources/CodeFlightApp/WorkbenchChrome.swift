@@ -204,3 +204,95 @@ private final class WorkbenchTitlebarAnchor: NSView {
         applyAppearance()
     }
 }
+
+/// Compact native-feeling icon button for tool headers and inline controls.
+struct WorkbenchIconButtonStyle: ButtonStyle {
+    var size: CGFloat = 22
+    var cornerRadius: CGFloat = 5
+    var tint: Color? = nil
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(minWidth: size, minHeight: size)
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .foregroundStyle(tint ?? (hovering ? Color.primary : Color.secondary))
+            .background(
+                hovering && isEnabled ? Color.primary.opacity(configuration.isPressed ? 0.12 : 0.075) : .clear,
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .opacity(isEnabled ? (configuration.isPressed ? 0.72 : 1) : 0.35)
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
+/// Shared hover-aware pill surface for toolbar chips (branch, run config).
+struct WorkbenchChipSurfaceModifier: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                Color.primary.opacity(hovering && isEnabled ? 0.085 : 0.045),
+                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(hovering && isEnabled ? 0.16 : 0.09), lineWidth: 0.5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
+extension View {
+    func workbenchChipSurface() -> some View {
+        modifier(WorkbenchChipSurfaceModifier())
+    }
+}
+
+/// Hover-aware row background for popovers and command lists.
+struct WorkbenchRowHoverModifier: ViewModifier {
+    var selected: Bool = false
+    var cornerRadius: CGFloat = 5
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(
+                selected ? WorkbenchChrome.selectedSurface : (hovering ? Color.primary.opacity(0.06) : .clear),
+                in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .onHover { hovering = $0 }
+            .animation(.easeOut(duration: 0.10), value: hovering)
+    }
+}
+
+extension View {
+    func workbenchRowHover(selected: Bool = false, cornerRadius: CGFloat = 5) -> some View {
+        modifier(WorkbenchRowHoverModifier(selected: selected, cornerRadius: cornerRadius))
+    }
+}
+
+/// Quiet keycap badge for shortcuts in status bar and command palette.
+struct WorkbenchKeycap: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 4.5)
+            .padding(.vertical, 1.5)
+            .background(Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+            )
+    }
+}

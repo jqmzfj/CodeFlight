@@ -19,7 +19,6 @@ struct RunConfigurationChipLabel: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.horizontal, 10).padding(.vertical, 3.5)
-        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.5))
+        .workbenchChipSurface()
     }
 }

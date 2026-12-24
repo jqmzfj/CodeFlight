@@ -63,10 +63,9 @@ struct ServicesTool: View {
                     .buttonStyle(.borderless).font(.system(size: 11)).disabled(showsEnvironment ? model.isEnvironmentLoading : model.isDockerLoading || model.dockerBusyContainer != nil)
                 if let onHide {
                     Button(action: onHide) {
-                        Image(systemName: "xmark")
+                        Image(systemName: "xmark").font(.system(size: 10))
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(WorkbenchIconButtonStyle())
                     .accessibilityLabel(text("隐藏工具窗口", "Hide tool window"))
                     .help(text("隐藏工具窗口", "Hide tool window"))
                 }
@@ -131,6 +130,11 @@ struct ServicesTool: View {
                     if let action = model.dockerLastActions[container.id] { model.dockerAction(action, container: container) }
                 }
             }
-        }.padding(8).background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 5))
+        }.padding(9)
+            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.5)
+            )
     }
 }

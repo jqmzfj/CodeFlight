@@ -146,7 +146,8 @@ struct ProcessTool: View {
                         Text("\(tasks.count)").font(.system(size: 10)).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button { model.showRunSettings = true } label: { Image(systemName: "gearshape") }
+                    Button { model.showRunSettings = true } label: { Image(systemName: "gearshape").font(.system(size: 11)) }
+                        .buttonStyle(WorkbenchIconButtonStyle())
                         .help(text("编辑运行配置", "Edit run configurations"))
                     Menu {
                         ForEach(model.selectedProject?.runConfigurations ?? []) { config in
@@ -233,21 +234,26 @@ struct ProcessTool: View {
             }
         } second: {
             VStack(spacing: 0) {
-                HStack(spacing: 10) {
+                HStack(spacing: 6) {
                     if let task = selected {
-                        Button { model.rerunTask(task.id) } label: { Image(systemName: "arrow.clockwise") }
+                        Button { model.rerunTask(task.id) } label: { Image(systemName: "arrow.clockwise").font(.system(size: 10.5)) }
+                            .buttonStyle(WorkbenchIconButtonStyle())
                             .disabled(task.isStopping || model.restartingTaskIDs.contains(task.id)).help(text("重新运行此会话", "Rerun session"))
-                        Button { model.stopTask(task.id) } label: { Image(systemName: "stop.fill").foregroundStyle(task.isRunning ? Color.red : .secondary) }
+                        Button { model.stopTask(task.id) } label: { Image(systemName: "stop.fill").font(.system(size: 10)) }
+                            .buttonStyle(WorkbenchIconButtonStyle(tint: task.isRunning ? .red : nil))
                             .disabled((!task.isRunning && !model.restartingTaskIDs.contains(task.id)) || (task.isStopping && !model.restartingTaskIDs.contains(task.id))).help(text("停止此会话", "Stop session"))
-                        Text(task.displayName).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                        Text(task.displayName).font(.system(size: 11, weight: .semibold)).lineLimit(1).padding(.leading, 2)
                         Spacer(minLength: 0)
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             Text(task.statusText(model.language) + " · " + "\(Int((task.endedAt ?? context.date).timeIntervalSince(task.startedAt)))s")
-                                .font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+                                .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
                         }
-                        Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(task.output, forType: .string) } label: { Image(systemName: "doc.on.doc") }.help(text("复制日志", "Copy log"))
-                        Button { model.clearTaskOutput(task.id) } label: { Image(systemName: "trash") }.help(text("清空日志", "Clear log"))
-                        Button { model.removeFinishedTask(task.id) } label: { Image(systemName: "xmark") }.disabled(task.isRunning || model.restartingTaskIDs.contains(task.id)).help(text("关闭已结束会话", "Close finished session"))
+                        Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(task.output, forType: .string) } label: { Image(systemName: "doc.on.doc").font(.system(size: 10.5)) }
+                            .buttonStyle(WorkbenchIconButtonStyle()).help(text("复制日志", "Copy log"))
+                        Button { model.clearTaskOutput(task.id) } label: { Image(systemName: "trash").font(.system(size: 10.5)) }
+                            .buttonStyle(WorkbenchIconButtonStyle()).help(text("清空日志", "Clear log"))
+                        Button { model.removeFinishedTask(task.id) } label: { Image(systemName: "xmark").font(.system(size: 10)) }
+                            .buttonStyle(WorkbenchIconButtonStyle()).disabled(task.isRunning || model.restartingTaskIDs.contains(task.id)).help(text("关闭已结束会话", "Close finished session"))
                     } else {
                         Text(text("日志控制台", "Console")).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                         Spacer()
@@ -255,14 +261,12 @@ struct ProcessTool: View {
                     if let onHide {
                         Divider().frame(height: 12)
                         Button(action: onHide) {
-                            Image(systemName: "xmark")
+                            Image(systemName: "xmark").font(.system(size: 10))
                         }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(.secondary)
+                        .buttonStyle(WorkbenchIconButtonStyle())
                         .help(text("隐藏工具窗口", "Hide tool window"))
                     }
                 }
-                .buttonStyle(.plain)
                 .padding(.horizontal, 10)
                 .frame(height: WorkbenchChrome.rowHeight)
                 .background(WorkbenchChrome.raised)
