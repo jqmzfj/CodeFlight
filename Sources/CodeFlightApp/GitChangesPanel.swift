@@ -12,6 +12,8 @@ struct GitChangesPanel: View {
     @State private var showAmendSheet = false
     @State private var isAmending = false
     @State private var selection: Set<GitChangeSelection> = []
+    @State private var uncheckedTrackedPaths: Set<String> = []
+    @State private var checkedUntrackedPaths: Set<String> = []
     @State private var search = ""
     @AppStorage("layout.gitChanges.stagedExpanded") private var stagedExpanded = true
     @AppStorage("layout.gitChanges.modifiedExpanded") private var modifiedExpanded = true
@@ -51,8 +53,34 @@ struct GitChangesPanel: View {
     private var untracked: [GitChange] { model.gitChanges.filter { $0.state == "??" && matches($0) } }
     private var unstaged: [GitChange] { model.gitChanges.filter { $0.isUnstaged && !$0.isConflicted && matches($0) } }
     private var conflicted: [GitChange] { model.gitChanges.filter { $0.isConflicted && matches($0) } }
-    private var canCommit: Bool { !model.isGitBusy && model.gitChanges.contains(where: \.isStaged) && !model.gitChanges.contains(where: \.isConflicted) && !model.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var checkedChanges: [GitChange] { model.gitChanges.filter { isChecked($0) } }
+    private var canCommit: Bool { !model.isGitBusy && !checkedChanges.isEmpty && !model.gitChanges.contains(where: \.isConflicted) && !model.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private func matches(_ change: GitChange) -> Bool { search.isEmpty || change.displayPath.localizedCaseInsensitiveContains(search) }
+
+    /// IDEA Changelist semantics: tracked changes are checked by default unless
+    /// explicitly unchecked; unversioned files are unchecked by default unless checked.
+    private func isChecked(_ change: GitChange) -> Bool {
+        guard !change.isConflicted else { return false }
+        if change.state == "??" {
+            return change.isStaged || checkedUntrackedPaths.contains(change.path)
+        }
+        return !uncheckedTrackedPaths.contains(change.path)
+    }
+
+    private func setChecked(_ checked: Bool, for change: GitChange) {
+        guard !change.isConflicted else { return }
+        if change.state == "??" {
+            if checked { checkedUntrackedPaths.insert(change.path) }
+            else { checkedUntrackedPaths.remove(change.path) }
+        } else {
+            if checked { uncheckedTrackedPaths.remove(change.path) }
+            else { uncheckedTrackedPaths.insert(change.path) }
+        }
+    }
+
+    private func setChecked(_ checked: Bool, for items: [GitChange]) {
+        for item in items { setChecked(checked, for: item) }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -78,19 +106,33 @@ struct GitChangesPanel: View {
             conflictsExpanded = true
         }
         .onChange(of: selection) { values in
+            model.selectedCommitChangePaths = Set(values.map(\.path))
             guard values.count == 1, let value = values.first else { return }
             if let change = model.gitChanges.first(where: { $0.path == value.path }) {
                 model.openDiff(change, staged: value.staged)
             }
         }
-        .onChange(of: model.selectedProjectID) { _ in selection = []; search = ""; loadShelves() }
+        .onChange(of: model.selectedProjectID) { _ in
+            selection = []
+            model.selectedCommitChangePaths = []
+            uncheckedTrackedPaths = []
+            checkedUntrackedPaths = []
+            search = ""
+            loadShelves()
+        }
+        .onDisappear { model.selectedCommitChangePaths = [] }
         .onChange(of: activeTab) { tab in if tab == .shelf { loadShelves() } }
         .onChange(of: search) { _ in pruneSelection() }
         .onChange(of: stagedExpanded) { _ in pruneSelection() }
         .onChange(of: modifiedExpanded) { _ in pruneSelection() }
         .onChange(of: untrackedExpanded) { _ in pruneSelection() }
         .onChange(of: conflictsExpanded) { _ in pruneSelection() }
-        .onChange(of: model.gitChanges.map { $0.path + "\0" + $0.state }) { _ in pruneSelection() }
+        .onChange(of: model.gitChanges.map { $0.path + "\0" + $0.state }) { _ in
+            pruneSelection()
+            let existing = Set(model.gitChanges.map(\.path))
+            uncheckedTrackedPaths.formIntersection(existing)
+            checkedUntrackedPaths.formIntersection(existing)
+        }
         .onChange(of: model.selectedFile) { _ in syncSelection() }
         .onChange(of: model.diffIsStaged) { _ in syncSelection() }
         .onChange(of: model.historyCommit) { _ in syncSelection() }
@@ -315,7 +357,9 @@ struct GitChangesPanel: View {
                         GitChangeRowView(
                             change: change,
                             staged: false,
+                            checked: false,
                             model: model,
+                            onToggleChecked: {},
                             onOpenWorkingFile: { openWorkingFile(change) },
                             onPerformAction: { perform($0, clicked: change, staged: false) },
                             actionTitle: { actionTitle($0, clicked: change, staged: false) }
@@ -404,8 +448,10 @@ struct GitChangesPanel: View {
                     GitChangeRowView(
                         change: change,
                         staged: isStaged,
+                        checked: isChecked(change),
                         showDirectory: false,
                         model: model,
+                        onToggleChecked: { setChecked(!isChecked(change), for: change) },
                         onOpenWorkingFile: { openWorkingFile(change) },
                         onPerformAction: { perform($0, clicked: change, staged: isStaged) },
                         actionTitle: { actionTitle($0, clicked: change, staged: isStaged) }
@@ -421,7 +467,9 @@ struct GitChangesPanel: View {
                 GitChangeRowView(
                     change: change,
                     staged: isStaged,
+                    checked: isChecked(change),
                     model: model,
+                    onToggleChecked: { setChecked(!isChecked(change), for: change) },
                     onOpenWorkingFile: { openWorkingFile(change) },
                     onPerformAction: { perform($0, clicked: change, staged: isStaged) },
                     actionTitle: { actionTitle($0, clicked: change, staged: isStaged) }
@@ -434,20 +482,17 @@ struct GitChangesPanel: View {
 
     private func toggleSelected() {
         guard !selection.isEmpty else { return }
-        let toStage = selection.filter { !$0.staged }
-        let toUnstage = selection.filter { $0.staged }
-        if !toStage.isEmpty {
-            let changes = model.gitChanges.filter { ch in toStage.contains { $0.path == ch.path } }
-            model.gitBatchFileAction(.stage, changes: changes)
-        } else if !toUnstage.isEmpty {
-            let changes = model.gitChanges.filter { ch in toUnstage.contains { $0.path == ch.path } }
-            model.gitBatchFileAction(.unstage, changes: changes)
-        }
+        let selectedPaths = Set(selection.map(\.path))
+        let targets = model.gitChanges.filter { selectedPaths.contains($0.path) && !$0.isConflicted }
+        guard !targets.isEmpty else { return }
+        let allChecked = targets.allSatisfy { isChecked($0) }
+        setChecked(!allChecked, for: targets)
     }
 
     private func groupHeaderView(title: String, count: Int, expanded: Binding<Bool>, items: [GitChange], staged: Bool) -> some View {
-        let allChecked = staged ? items.allSatisfy(\.isStaged) : items.allSatisfy(\.isStaged)
-        let anyChecked = items.contains(where: \.isStaged)
+        let checkable = items.filter { !$0.isConflicted }
+        let allChecked = !checkable.isEmpty && checkable.allSatisfy { isChecked($0) }
+        let anyChecked = checkable.contains { isChecked($0) }
 
         return HStack(spacing: 5) {
             Button {
@@ -461,22 +506,14 @@ struct GitChangesPanel: View {
             .buttonStyle(.plain)
 
             Button {
-                if staged {
-                    model.gitBatchFileAction(.unstage, changes: items)
-                } else {
-                    if allChecked {
-                        model.gitBatchFileAction(.unstage, changes: items)
-                    } else {
-                        model.gitBatchFileAction(.stage, changes: items)
-                    }
-                }
+                setChecked(!allChecked, for: checkable)
             } label: {
-                Image(systemName: staged ? "checkmark.square.fill" : (allChecked ? "checkmark.square.fill" : (anyChecked ? "minus.square.fill" : "square")))
+                Image(systemName: allChecked ? "checkmark.square.fill" : (anyChecked ? "minus.square.fill" : "square"))
                     .font(.system(size: 11))
-                    .foregroundStyle(staged || allChecked || anyChecked ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(allChecked || anyChecked ? Color.accentColor : Color.secondary)
             }
             .buttonStyle(.plain)
-            .disabled(model.isGitBusy)
+            .disabled(model.isGitBusy || checkable.isEmpty)
 
             Text(title)
                 .font(.system(size: 11, weight: .medium))
@@ -485,11 +522,11 @@ struct GitChangesPanel: View {
             Spacer(minLength: 2)
 
             GitChangesIconButton(
-                symbol: staged ? "minus" : "plus",
-                label: staged ? text("取消此组暂存", "Unstage this group") : text("暂存此组", "Stage this group"),
-                enabled: !model.isGitBusy
+                symbol: allChecked ? "minus" : "plus",
+                label: allChecked ? text("取消勾选此组", "Uncheck this group") : text("勾选此组", "Check this group"),
+                enabled: !model.isGitBusy && !checkable.isEmpty
             ) {
-                model.gitBatchFileAction(staged ? .unstage : .stage, changes: items)
+                setChecked(!allChecked, for: checkable)
             }
             .frame(width: 18, height: 18)
         }
@@ -567,10 +604,11 @@ struct GitChangesPanel: View {
 
                 Spacer()
 
-                let stagedCount = model.gitChanges.filter(\.isStaged).count
-                Text("\(stagedCount) \(text("已修改", "modified"))")
+                let selectedCount = checkedChanges.count
+                Text("\(selectedCount)/\(model.gitChanges.count) \(text("已勾选", "selected"))")
                     .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Color(red: 0.40, green: 0.70, blue: 1.0))
+                    .monospacedDigit()
+                    .foregroundStyle(selectedCount > 0 ? Color(red: 0.30, green: 0.62, blue: 0.98) : Color.secondary)
             }
 
             ZStack(alignment: .topLeading) {
@@ -590,14 +628,20 @@ struct GitChangesPanel: View {
             }
 
             HStack(spacing: 8) {
+                let paths = checkedChanges.map(\.path)
                 let canAmendInline = isAmending && !model.isGitBusy && !model.gitCommits.isEmpty && model.gitOperationState == nil && !model.gitChanges.contains(where: \.isConflicted) && !model.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button {
                     if isAmending {
-                        model.amendInline(pushAfter: false) { succeeded in
-                            if succeeded { isAmending = false }
+                        model.amendInline(checkedPaths: paths, pushAfter: false) { succeeded in
+                            if succeeded {
+                                isAmending = false
+                                checkedUntrackedPaths.subtract(paths)
+                            }
                         }
                     } else {
-                        model.commitChanges()
+                        model.commitCheckedPaths(paths, pushAfter: false) { succeeded in
+                            if succeeded { checkedUntrackedPaths.subtract(paths) }
+                        }
                     }
                 } label: {
                     Text(isAmending ? text("修正提交(T)", "Amend Commit(T)") : text("提交(T)", "Commit(T)"))
@@ -611,11 +655,16 @@ struct GitChangesPanel: View {
 
                 Button {
                     if isAmending {
-                        model.amendInline(pushAfter: true) { succeeded in
-                            if succeeded { isAmending = false }
+                        model.amendInline(checkedPaths: paths, pushAfter: true) { succeeded in
+                            if succeeded {
+                                isAmending = false
+                                checkedUntrackedPaths.subtract(paths)
+                            }
                         }
                     } else {
-                        model.commitChanges(pushAfter: true)
+                        model.commitCheckedPaths(paths, pushAfter: true) { succeeded in
+                            if succeeded { checkedUntrackedPaths.subtract(paths) }
+                        }
                     }
                 } label: {
                     Text(isAmending ? text("修正并推送(P)…", "Amend and Push(P)…") : text("提交并推送(P)…", "Commit and Push(P)…"))
@@ -1206,8 +1255,10 @@ struct GitChangesPanel: View {
 struct GitChangeRowView: View {
     let change: GitChange
     let staged: Bool
+    let checked: Bool
     var showDirectory: Bool = true
     @ObservedObject var model: WorkbenchModel
+    let onToggleChecked: () -> Void
     let onOpenWorkingFile: () -> Void
     let onPerformAction: (GitFileAction) -> Void
     let actionTitle: (GitFileAction) -> String
@@ -1230,17 +1281,15 @@ struct GitChangeRowView: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Button {
-                model.gitFileAction(staged ? .unstage : .stage, path: change.path)
-            } label: {
-                Image(systemName: staged ? "checkmark.square.fill" : "square")
+            Button(action: onToggleChecked) {
+                Image(systemName: checked ? "checkmark.square.fill" : "square")
                     .font(.system(size: 11))
-                    .foregroundStyle(staged ? Color.accentColor : Color.secondary.opacity(0.72))
+                    .foregroundStyle(checked ? Color.accentColor : Color.secondary.opacity(0.72))
                     .frame(width: 14, height: 14)
             }
             .buttonStyle(.plain)
             .disabled(model.isGitBusy || change.isConflicted)
-            .help(text(staged ? "取消暂存" : "勾选以加入提交", staged ? "Unstage" : "Stage to include in commit"))
+            .help(text(checked ? "取消勾选（本次不提交）" : "勾选以加入本次提交", checked ? "Uncheck (exclude from commit)" : "Check to include in commit"))
 
             GitFileIconView(path: change.path)
 

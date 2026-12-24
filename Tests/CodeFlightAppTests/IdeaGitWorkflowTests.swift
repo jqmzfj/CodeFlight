@@ -82,4 +82,39 @@ final class IdeaGitWorkflowTests: XCTestCase {
         XCTAssertTrue(status.changes.contains { $0.path == "feature.swift" && $0.isStaged })
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let x = 1\n")
     }
+
+    func testCommitCheckedCommitsOnlyCheckedTrackedAndUntrackedFilesLeavingUncheckedIntact() async throws {
+        let repo = try await makeRepo()
+        defer { try? FileManager.default.removeItem(at: repo) }
+
+        // Seed a second tracked file
+        let uncheckedFile = repo.appendingPathComponent("keep-unchecked.txt")
+        try "v1\n".write(to: uncheckedFile, atomically: true, encoding: .utf8)
+        try await runGit("add keep-unchecked.txt", at: repo.path)
+        try await runGit("commit -m 'add keep-unchecked'", at: repo.path)
+
+        // Modify README.md (unstaged), modify & pre-stage keep-unchecked.txt, add untracked new-checked.txt
+        try "hello updated\n".write(to: repo.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
+        try "v2\n".write(to: uncheckedFile, atomically: true, encoding: .utf8)
+        try await runGit("add keep-unchecked.txt", at: repo.path)
+        try "new content\n".write(to: repo.appendingPathComponent("new-checked.txt"), atomically: true, encoding: .utf8)
+
+        let before = await GitService.status(at: repo.path)
+        let result = await GitService.commitChecked(
+            paths: ["README.md", "new-checked.txt"],
+            allChanges: before.changes,
+            message: "feat: selective IDEA commit",
+            at: repo.path
+        )
+        XCTAssertEqual(result.status, 0, result.output)
+
+        // Verify HEAD commit contains only README.md and new-checked.txt
+        let committedFiles = await GitService.commitFiles("HEAD", at: repo.path)
+        XCTAssertEqual(Set(committedFiles), Set(["README.md", "new-checked.txt"]))
+
+        // Verify keep-unchecked.txt stayed untouched in working tree and was NOT committed
+        let after = await GitService.status(at: repo.path)
+        XCTAssertEqual(after.changes.map(\.path), ["keep-unchecked.txt"])
+        XCTAssertEqual(try String(contentsOf: uncheckedFile, encoding: .utf8), "v2\n")
+    }
 }

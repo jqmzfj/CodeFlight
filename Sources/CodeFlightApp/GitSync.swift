@@ -102,6 +102,33 @@ extension GitService {
         return (reset, reset.status == 0 ? restored : nil)
     }
 
+    static func prepareIndexForCheckedPaths(_ paths: [String], allChanges: [GitChange], at path: String) async -> CommandResult {
+        let checkedSet = Set(paths)
+        let toUnstage = allChanges.filter { $0.isStaged && !checkedSet.contains($0.path) }.map(\.path)
+        if !toUnstage.isEmpty {
+            let quoted = toUnstage.map(Shell.quote).joined(separator: " ")
+            let hasHead = await CommandRunner.run(command: "git rev-parse --verify --quiet HEAD", cwd: path).status == 0
+            let unstageCmd = hasHead ? "git reset HEAD -- \(quoted)" : "git rm --cached -f -- \(quoted)"
+            let unstage = await CommandRunner.run(command: unstageCmd, cwd: path)
+            if unstage.status != 0 { return unstage }
+        }
+        if !paths.isEmpty {
+            let quoted = paths.map(Shell.quote).joined(separator: " ")
+            let stage = await CommandRunner.run(command: "git add -A -- \(quoted)", cwd: path)
+            if stage.status != 0 { return stage }
+        }
+        return CommandResult(output: "", status: 0)
+    }
+
+    static func commitChecked(paths: [String], allChanges: [GitChange], message: String, at path: String) async -> CommandResult {
+        guard !paths.isEmpty else {
+            return CommandResult(output: "请至少勾选一个要提交的文件。 / Check at least one file to commit.", status: 1)
+        }
+        let prep = await prepareIndexForCheckedPaths(paths, allChanges: allChanges, at: path)
+        if prep.status != 0 { return prep }
+        return await CommandRunner.run(command: "git commit -m \(Shell.quote(message))", cwd: path)
+    }
+
     private static func validSyncTarget(remote: String, branch: String, at path: String) async -> Bool {
         guard !remote.isEmpty, !branch.isEmpty, !remote.hasPrefix("-"), !branch.hasPrefix("-") else { return false }
         let names = await remotes(at: path).map(\.name)

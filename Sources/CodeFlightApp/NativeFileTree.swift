@@ -270,23 +270,28 @@ struct NativeFileTree: NSViewRepresentable {
             let root = URL(fileURLWithPath: project.path).standardizedFileURL.path
             let path = URL(fileURLWithPath: file.path).standardizedFileURL.path
             let relative = path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : path
-            var hasUnstaged = false
-            var hasStaged = false
-            var hasMatch = false
+            var hasModified = false
+            var hasAdded = false
+            var hasUntracked = false
+            var hasDeleted = false
             let directoryPrefix = relative + "/"
             for change in parent.model.gitChanges {
                 let matches = change.path == relative || change.originalPath == relative ||
                     (file.isDirectory && (change.path.hasPrefix(directoryPrefix) || change.originalPath?.hasPrefix(directoryPrefix) == true))
                 guard matches else { continue }
-                hasMatch = true
                 if change.isConflicted { return .systemRed }
-                hasUnstaged = hasUnstaged || change.isUnstaged
-                hasStaged = hasStaged || change.isStaged
+                if change.state == "??" { hasUntracked = true }
+                else if change.state.hasPrefix("A") { hasAdded = true }
+                else if change.state.contains("D") { hasDeleted = true }
+                else { hasModified = true }
             }
-            guard hasMatch else { return nil }
-            if hasUnstaged { return .systemOrange }
-            if hasStaged { return .systemBlue }
-            return .systemGreen
+            // Match JetBrains IDEA Git file status semantics:
+            // Conflicted -> Red, Modified -> Blue, Added -> Green, Unversioned -> Rust-red, Deleted -> Gray
+            if hasModified { return .systemBlue }
+            if hasAdded { return .systemGreen }
+            if hasUntracked { return NSColor(srgbRed: 0.82, green: 0.36, blue: 0.30, alpha: 1) }
+            if hasDeleted { return .secondaryLabelColor }
+            return nil
         }
         func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { (item as? FileTreeEntry)?.isLimitNotice != true }
         func outlineView(_ outlineView: NSOutlineView, typeSelectStringFor tableColumn: NSTableColumn?, item: Any) -> String? {

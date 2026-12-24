@@ -198,6 +198,7 @@ final class WorkbenchModel: ObservableObject {
     private var projectRefreshTask: Task<Void, Never>?
     private var projectSnapshots: [UUID: ProjectSnapshot] = [:]
     private var lastActivationRefreshAt: Date?
+    var selectedCommitChangePaths: Set<String> = []
     var previewWasClosed = false
     private var refreshID = UUID()
     private var environmentLoaded = false
@@ -712,9 +713,9 @@ final class WorkbenchModel: ObservableObject {
         }
     }
 
-    /// IDEA-style inline Amend: amends HEAD directly using the commit panel's
-    /// message and any staged changes, without interrupting the flow with a modal.
-    func amendInline(pushAfter: Bool = false, onComplete: (@MainActor (Bool) -> Void)? = nil) {
+    /// IDEA-style inline Amend with explicit checked paths: amends HEAD directly
+    /// using the commit panel's message and checked files without a modal.
+    func amendInline(checkedPaths: [String]? = nil, pushAfter: Bool = false, onComplete: (@MainActor (Bool) -> Void)? = nil) {
         guard let project = selectedProject, !isGitBusy else { return }
         let trimmed = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -722,7 +723,8 @@ final class WorkbenchModel: ObservableObject {
             return
         }
         let message = commitMessage
-        let includeStaged = gitChanges.contains(where: \.isStaged)
+        let currentChanges = gitChanges
+        let pathsToInclude = checkedPaths ?? currentChanges.filter(\.isStaged).map(\.path)
         runGitOperation(project, onSuccess: {
             if self.commitDrafts[project.path] == message { self.commitDrafts[project.path] = nil }
             if self.selectedProjectID == project.id, self.commitMessage == message { self.commitMessage = "" }
@@ -732,7 +734,32 @@ final class WorkbenchModel: ObservableObject {
             guard let snapshot = await GitService.amendSnapshot(at: project.path) else {
                 return CommandResult(output: "无法读取最近一次提交，可能尚未有提交或处于合并/变基状态。 / Cannot read the last commit.", status: 1)
             }
-            return await GitService.amend(message: message, expectedHEAD: snapshot.hash, includeStaged: includeStaged, at: project.path)
+            if checkedPaths != nil {
+                let prep = await GitService.prepareIndexForCheckedPaths(pathsToInclude, allChanges: currentChanges, at: project.path)
+                if prep.status != 0 { return prep }
+            }
+            return await GitService.amend(message: message, expectedHEAD: snapshot.hash, includeStaged: !pathsToInclude.isEmpty, at: project.path)
+        }
+    }
+
+    /// IDEA-style Changelist Commit: automatically stages the checked files
+    /// (unstage any unchecked staged files) and commits in one step.
+    func commitCheckedPaths(_ paths: [String], pushAfter: Bool = false, onComplete: (@MainActor (Bool) -> Void)? = nil) {
+        guard let project = selectedProject, !isGitBusy else { return }
+        guard !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !paths.isEmpty else {
+            errorMessage = language == .chinese ? "请至少勾选一个要提交的文件。" : "Check at least one file to commit."
+            return
+        }
+        let message = commitMessage
+        let currentChanges = gitChanges
+        runGitOperation(project, onSuccess: {
+            if self.commitDrafts[project.path] == message { self.commitDrafts[project.path] = nil }
+            if self.selectedProjectID == project.id, self.commitMessage == message { self.commitMessage = "" }
+            onComplete?(true)
+            if pushAfter { self.gitSyncKind = .push }
+        }) {
+            await GitService.commitChecked(paths: paths, allChanges: currentChanges, message: message, at: project.path)
         }
     }
 
@@ -758,9 +785,17 @@ final class WorkbenchModel: ObservableObject {
         }
     }
 
-    /// IDEA-style Rollback (`⌘⌥Z`) for the currently active file in the editor/diff.
+    /// IDEA-style Rollback (`⌘⌥Z`): prioritizes multi-selected files in the Commit
+    /// panel, falling back to the currently open file in the editor/diff.
     func rollbackCurrentFile() {
         guard let project = selectedProject, !isGitBusy, isGitRepository else { return }
+        if !selectedCommitChangePaths.isEmpty {
+            let selectedTargets = gitChanges.filter { selectedCommitChangePaths.contains($0.path) && $0.isUnstaged && !$0.isConflicted }
+            if !selectedTargets.isEmpty {
+                gitBatchFileAction(.discard, changes: selectedTargets)
+                return
+            }
+        }
         let prefix = project.path + "/"
         guard selectedFile.hasPrefix(prefix) else { return }
         let relative = String(selectedFile.dropFirst(prefix.count))

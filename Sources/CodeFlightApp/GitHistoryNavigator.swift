@@ -466,8 +466,14 @@ struct GitHistoryNavigator: View {
             }
         }
         .frame(height: 20)
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) {
+            guard prefix != "refs/tags/", !current, !model.isGitBusy, model.gitOperationState == nil else { return }
+            if prefix == "refs/remotes/" { model.checkoutRemoteBranch(name) }
+            else { model.checkoutBranch(name) }
+        }
         .tag(reference)
-        .help(name)
+        .help(prefix != "refs/tags/" && !current ? name + text("（双击切换分支）", " (Double-click to checkout)") : name)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(displayName + (current ? text("，当前检出分支", ", checked out branch") : ""))
         .contextMenu {
@@ -479,7 +485,12 @@ struct GitHistoryNavigator: View {
             }
             if prefix != "refs/tags/" {
                 Divider()
-                if !current {
+                if current {
+                    Button(text("推送…", "Push…")) { model.gitAction(.push) }
+                        .disabled(model.isGitBusy || model.gitOperationState != nil)
+                    Button(text("拉取更新…", "Update / Pull…")) { model.gitAction(.pull) }
+                        .disabled(model.isGitBusy || model.gitOperationState != nil)
+                } else {
                     Button(text("切换分支", "Checkout branch")) {
                         if prefix == "refs/remotes/" { model.checkoutRemoteBranch(name) }
                         else { model.checkoutBranch(name) }
@@ -488,11 +499,6 @@ struct GitHistoryNavigator: View {
                         .disabled(model.isGitBusy || model.gitOperationState != nil)
                     Button(text("将当前分支变基到此处…", "Rebase current branch onto this…")) { model.rebaseBranch(reference) }
                         .disabled(model.isGitBusy || model.gitOperationState != nil)
-                    if prefix == "refs/heads/" && current {
-                        Divider()
-                        Button(text("推送…", "Push…")) { model.gitAction(.push) }
-                            .disabled(model.isGitBusy || model.gitOperationState != nil)
-                    }
                     if prefix == "refs/heads/" {
                         Divider()
                         Button(text("删除分支…", "Delete branch…"), role: .destructive) { model.deleteBranch(name) }
