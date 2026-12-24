@@ -346,8 +346,17 @@ struct NativeFileTree: NSViewRepresentable {
                 menu.addItem(item)
             }
             let model = parent.model
-            if !file.isDirectory {
+            if file.isDirectory {
+                add("新建文件…", "New file…") { model.promptCreateFile(inDirectory: file.path) }
+                add("新建文件夹…", "New folder…") { model.promptCreateFolder(inDirectory: file.path) }
+            } else {
                 add("打开文件", "Open file") { model.openFile(file) }
+                add("编辑文件", "Edit file") {
+                    model.openFile(file)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                        if model.selectedFile == file.path { model.beginEditingCurrentFile() }
+                    }
+                }
                 if model.isGitRepository {
                     menu.addItem(.separator())
                     add("文件历史", "File history") { model.showFileHistory(file.path) }
@@ -366,8 +375,15 @@ struct NativeFileTree: NSViewRepresentable {
                 }
             }
             menu.addItem(.separator())
+            add("重命名…", "Rename…") { model.promptRenameItem(at: file.path) }
+            add("移到废纸篓…", "Move to Trash…") { model.promptTrashItem(at: file.path) }
+            menu.addItem(.separator())
             add("在 Finder 中显示", "Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file.path)]) }
-            add("复制路径", "Copy path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(file.path, forType: .string) }
+            if let project = model.selectedProject, file.path.hasPrefix(project.path + "/") {
+                let relative = String(file.path.dropFirst(project.path.count + 1))
+                add("复制相对路径", "Copy relative path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(relative, forType: .string) }
+            }
+            add("复制完整路径", "Copy full path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(file.path, forType: .string) }
             menu.autoenablesItems = false
             return menu
         }

@@ -86,6 +86,13 @@ actor PreviewCache {
         }
     }
 
+    func invalidate(path: String) {
+        if let removed = values.removeValue(forKey: path) {
+            totalBytes -= removed.bytes
+        }
+        order.removeAll { $0 == path }
+    }
+
     private func touch(_ path: String) {
         order.removeAll { $0 == path }
         order.append(path)

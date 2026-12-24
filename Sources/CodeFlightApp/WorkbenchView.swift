@@ -529,9 +529,21 @@ struct WorkbenchView: View {
     @ViewBuilder private var topSidebar: some View {
         if topPanel == .files {
             VStack(spacing: 0) {
-                HStack {
+                HStack(spacing: 2) {
                     Text(Copy.t("项目导航", "Project Navigator", language: model.language)).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                     Spacer()
+                    Button { model.promptCreateFile() } label: {
+                        Image(systemName: "doc.badge.plus").font(.system(size: 11))
+                    }
+                    .buttonStyle(WorkbenchIconButtonStyle())
+                    .disabled(model.selectedProjectID == nil)
+                    .help(Copy.t("新建文件…", "New file…", language: model.language))
+                    Button { model.promptCreateFolder() } label: {
+                        Image(systemName: "folder.badge.plus").font(.system(size: 11))
+                    }
+                    .buttonStyle(WorkbenchIconButtonStyle())
+                    .disabled(model.selectedProjectID == nil)
+                    .help(Copy.t("新建文件夹…", "New folder…", language: model.language))
                     Button { if let project = model.selectedProject { Task { await model.refreshProject(project) } } } label: {
                         Image(systemName: "arrow.clockwise").font(.system(size: 11))
                     }
@@ -612,113 +624,222 @@ struct WorkbenchView: View {
     private var content: some View {
         VStack(spacing: 0) {
             editorTabs
-            if model.selectedProjectID == nil { EmptyWorkspaceView(model: model) } else if let document = model.conflictDocument { GitConflictEditor(model: model, document: document).id(document.id) } else if model.diffContent.isEmpty { CodePreview(file: model.selectedFile, content: model.fileContent, search: editorSearch, appLanguage: model.language, fontSize: model.editorFontSize, document: model.filePreviewDocument, navigation: editorNavigation, onPrepared: { previewSnapshot = $0 }) } else { GitDiffWorkspace(model: model) }
+            if model.selectedProjectID == nil {
+                EmptyWorkspaceView(model: model)
+            } else if let document = model.conflictDocument {
+                GitConflictEditor(model: model, document: document).id(document.id)
+            } else if !model.diffContent.isEmpty {
+                GitDiffWorkspace(model: model)
+            } else if model.isEditingFile {
+                CodeEditorSurface(
+                    text: $model.editorDraft,
+                    fontSize: model.editorFontSize,
+                    language: URL(fileURLWithPath: model.selectedFile).pathExtension.lowercased(),
+                    onSave: { _ = model.saveCurrentFile() }
+                )
+                .id("editor-" + model.selectedFile)
+            } else {
+                CodePreview(file: model.selectedFile, content: model.fileContent, search: editorSearch, appLanguage: model.language, fontSize: model.editorFontSize, document: model.filePreviewDocument, navigation: editorNavigation, onPrepared: { previewSnapshot = $0 })
+            }
         }.frame(maxWidth: .infinity).background(WorkbenchChrome.editor)
     }
 
     private var editorTabs: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 7) {
-                Image(systemName: model.selectedFile.isEmpty ? "doc" : fileIcon(for: model.selectedFile))
-                    .font(.system(size: 11))
-                    .foregroundStyle(model.selectedFile.isEmpty ? .tertiary : .secondary)
-                    .accessibilityHidden(true)
-                Text(model.selectedFile.isEmpty ? Copy.t("未打开文件", "No file open", language: model.language) : displayFileName)
-                    .font(.system(size: 11, weight: model.selectedFile.isEmpty ? .regular : .medium))
-                    .foregroundStyle(model.selectedFile.isEmpty ? .secondary : .primary)
-                    .lineLimit(1).truncationMode(.middle)
-                    .help(model.selectedFile)
-                if !model.selectedFile.isEmpty {
-                    Button { model.closePreview() } label: {
-                        Image(systemName: "xmark").font(.system(size: 8.5, weight: .medium))
-                    }
-                    .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
-                    .accessibilityLabel(Copy.t("关闭文件", "Close file", language: model.language))
-                    .help(Copy.t("关闭文件", "Close file", language: model.language))
-                }
+        let tabs: [String] = {
+            var list = model.openFiles
+            if !model.selectedFile.isEmpty && !list.contains(model.selectedFile) {
+                list.append(model.selectedFile)
             }
-            .padding(.leading, 12)
-            .padding(.trailing, model.selectedFile.isEmpty ? 12 : 6)
-            .frame(height: WorkbenchChrome.rowHeight)
-            .background(model.selectedFile.isEmpty ? Color.clear : WorkbenchChrome.editor)
-            .overlay(alignment: .bottom) {
-                if !model.selectedFile.isEmpty {
-                    Rectangle().fill(Color.accentColor.opacity(0.75)).frame(height: 2)
+            return list
+        }()
+        return HStack(spacing: 0) {
+            if tabs.isEmpty {
+                HStack(spacing: 7) {
+                    Image(systemName: "doc")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                    Text(Copy.t("未打开文件", "No file open", language: model.language))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
-            }
-            .overlay(alignment: .trailing) {
-                if !model.selectedFile.isEmpty {
-                    Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1)
-                }
-            }
-            .contextMenu {
-                if !model.selectedFile.isEmpty {
-                    Button(Copy.t("复制完整路径", "Copy Full Path", language: model.language)) {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(model.selectedFile, forType: .string)
+                .padding(.horizontal, 12)
+                .frame(height: WorkbenchChrome.rowHeight)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        ForEach(tabs, id: \.self) { path in
+                            let isActive = path == model.selectedFile
+                            let isDirty = isActive && model.hasUnsavedEdits
+                            let fileName = URL(fileURLWithPath: path).lastPathComponent
+                            let relPath = relativeDisplayPath(for: path)
+                            HStack(spacing: 6) {
+                                Image(systemName: fileIcon(for: path))
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                                    .accessibilityHidden(true)
+                                Text(fileName)
+                                    .font(.system(size: 11, weight: isActive ? .medium : .regular))
+                                    .foregroundStyle(isActive ? .primary : .secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if isDirty {
+                                    Circle()
+                                        .fill(Color.accentColor)
+                                        .frame(width: 6, height: 6)
+                                        .help(Copy.t("有未保存的修改", "Unsaved changes", language: model.language))
+                                }
+                                Button { model.closeOpenFile(path) } label: {
+                                    Image(systemName: "xmark").font(.system(size: 8.5, weight: .medium))
+                                }
+                                .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
+                                .accessibilityLabel(Copy.t("关闭文件", "Close file", language: model.language))
+                                .help(Copy.t("关闭文件 ⌘W", "Close file ⌘W", language: model.language))
+                            }
+                            .padding(.leading, 10)
+                            .padding(.trailing, 5)
+                            .frame(height: WorkbenchChrome.rowHeight)
+                            .background(isActive ? WorkbenchChrome.editor : Color.clear)
+                            .overlay(alignment: .bottom) {
+                                if isActive {
+                                    Rectangle().fill(Color.accentColor.opacity(0.75)).frame(height: 2)
+                                }
+                            }
+                            .overlay(alignment: .trailing) {
+                                Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1)
+                            }
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                if !isActive { model.openFilePath(path) }
+                            }
+                            .help(relPath)
+                            .contextMenu {
+                                Button(Copy.t("复制相对路径", "Copy Relative Path", language: model.language)) {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(relPath, forType: .string)
+                                }
+                                Button(Copy.t("复制完整路径", "Copy Full Path", language: model.language)) {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(path, forType: .string)
+                                }
+                                Button(Copy.t("在 Finder 中显示", "Reveal in Finder", language: model.language)) {
+                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                                }
+                                Divider()
+                                Button(Copy.t("关闭", "Close", language: model.language)) { model.closeOpenFile(path) }
+                                Button(Copy.t("关闭其他标签", "Close Other Tabs", language: model.language)) { model.closeOtherOpenFiles(keeping: path) }
+                                    .disabled(tabs.count <= 1)
+                                Button(Copy.t("关闭全部标签", "Close All Tabs", language: model.language)) { model.closeAllOpenFiles() }
+                            }
+                        }
                     }
-                    Button(Copy.t("在 Finder 中显示", "Reveal in Finder", language: model.language)) {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: model.selectedFile)])
-                    }
-                    Divider()
                 }
-                Button(Copy.t("关闭文件", "Close File", language: model.language)) { model.closePreview() }
-                    .disabled(model.selectedFile.isEmpty)
             }
             Spacer(minLength: 8)
-            if showEditorSearch && canSearchPreview {
+            if model.isEditingFile {
                 HStack(spacing: 4) {
-                    TextField(Copy.t("搜索当前文件", "Find in file", language: model.language), text: $editorSearch)
-                        .textFieldStyle(.plain).font(.system(size: 11))
-                        .frame(minWidth: 80, idealWidth: 140, maxWidth: 170)
-                        .focused($editorSearchFocused)
-                        .onAppear { DispatchQueue.main.async { editorSearchFocused = true } }
-                        .onExitCommand { closeEditorSearch() }
-                        .onSubmit { navigateSearch(.next) }
-                    if !editorSearch.isEmpty {
-                        FileSearchCount(content: model.filePreviewDocument?.kind == .empty ? "" : searchableDocument?.text, query: editorSearch, language: model.language)
-                        Button { navigateSearch(.previous) } label: { Image(systemName: "chevron.up").font(.system(size: 9.5)) }
-                            .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
-                            .accessibilityLabel(Copy.t("上一个匹配", "Previous match", language: model.language))
-                            .help(Copy.t("上一个匹配 ⇧⌘G", "Previous match ⇧⌘G", language: model.language))
-                            .keyboardShortcut("g", modifiers: [.command, .shift])
-                            .disabled(searchableDocument == nil)
-                        Button { navigateSearch(.next) } label: { Image(systemName: "chevron.down").font(.system(size: 9.5)) }
-                            .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
-                            .accessibilityLabel(Copy.t("下一个匹配", "Next match", language: model.language))
-                            .help(Copy.t("下一个匹配 ⌘G", "Next match ⌘G", language: model.language))
-                            .keyboardShortcut("g", modifiers: .command)
-                            .disabled(searchableDocument == nil)
+                    Button { _ = model.saveCurrentFile() } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "square.and.arrow.down").font(.system(size: 10))
+                            Text(Copy.t("保存", "Save", language: model.language)).font(.system(size: 10.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
+                        .background(model.hasUnsavedEdits ? Color.accentColor.opacity(0.14) : Color.clear, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .foregroundStyle(model.hasUnsavedEdits ? Color.accentColor : Color.secondary)
                     }
-                    Button(action: closeEditorSearch) { Image(systemName: "xmark").font(.system(size: 8.5)) }
-                        .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
-                        .accessibilityLabel(Copy.t("关闭搜索", "Close search", language: model.language))
+                    .buttonStyle(.plain)
+                    .disabled(!model.hasUnsavedEdits)
+                    .help(Copy.t("保存文件 ⌘S", "Save file ⌘S", language: model.language))
+
+                    Button { model.finishEditingCurrentFile() } label: {
+                        Text(Copy.t("完成", "Done", language: model.language))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 7)
+                            .frame(height: 20)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(Copy.t("返回预览模式", "Return to preview mode", language: model.language))
                 }
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .strokeBorder(editorSearchFocused ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 0.75)
-                )
-                .padding(.trailing, 4)
-            }
-            Button {
-                guard canSearchPreview else { return }
-                if showEditorSearch { editorSearchFocused = true } else { showEditorSearch = true }
-            } label: { Image(systemName: "magnifyingglass").font(.system(size: 11)) }
-                .buttonStyle(WorkbenchIconButtonStyle())
                 .padding(.trailing, 8)
-                .accessibilityLabel(Copy.t("搜索当前文件", "Find in file", language: model.language))
-                .help(Copy.t("搜索当前文件 ⌘F", "Find in file ⌘F", language: model.language))
-                .keyboardShortcut("f", modifiers: .command)
-                .disabled(!canSearchPreview)
+            } else {
+                if model.canEditCurrentFile {
+                    Button { model.beginEditingCurrentFile() } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "pencil").font(.system(size: 10))
+                            Text(Copy.t("编辑", "Edit", language: model.language)).font(.system(size: 10.5, weight: .medium))
+                        }
+                        .padding(.horizontal, 7)
+                        .frame(height: 20)
+                    }
+                    .buttonStyle(WorkbenchIconButtonStyle(size: 20, cornerRadius: 4))
+                    .padding(.trailing, 4)
+                    .help(Copy.t("编辑当前文件", "Edit current file", language: model.language))
+                }
+                if showEditorSearch && canSearchPreview {
+                    HStack(spacing: 4) {
+                        TextField(Copy.t("搜索当前文件", "Find in file", language: model.language), text: $editorSearch)
+                            .textFieldStyle(.plain).font(.system(size: 11))
+                            .frame(minWidth: 80, idealWidth: 140, maxWidth: 170)
+                            .focused($editorSearchFocused)
+                            .onAppear { DispatchQueue.main.async { editorSearchFocused = true } }
+                            .onExitCommand { closeEditorSearch() }
+                            .onSubmit { navigateSearch(.next) }
+                        if !editorSearch.isEmpty {
+                            FileSearchCount(content: model.filePreviewDocument?.kind == .empty ? "" : searchableDocument?.text, query: editorSearch, language: model.language)
+                            Button { navigateSearch(.previous) } label: { Image(systemName: "chevron.up").font(.system(size: 9.5)) }
+                                .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
+                                .accessibilityLabel(Copy.t("上一个匹配", "Previous match", language: model.language))
+                                .help(Copy.t("上一个匹配 ⇧⌘G", "Previous match ⇧⌘G", language: model.language))
+                                .keyboardShortcut("g", modifiers: [.command, .shift])
+                                .disabled(searchableDocument == nil)
+                            Button { navigateSearch(.next) } label: { Image(systemName: "chevron.down").font(.system(size: 9.5)) }
+                                .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
+                                .accessibilityLabel(Copy.t("下一个匹配", "Next match", language: model.language))
+                                .help(Copy.t("下一个匹配 ⌘G", "Next match ⌘G", language: model.language))
+                                .keyboardShortcut("g", modifiers: .command)
+                                .disabled(searchableDocument == nil)
+                        }
+                        Button(action: closeEditorSearch) { Image(systemName: "xmark").font(.system(size: 8.5)) }
+                            .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
+                            .accessibilityLabel(Copy.t("关闭搜索", "Close search", language: model.language))
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(height: 22)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(editorSearchFocused ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 0.75)
+                    )
+                    .padding(.trailing, 4)
+                }
+                Button {
+                    guard canSearchPreview else { return }
+                    if showEditorSearch { editorSearchFocused = true } else { showEditorSearch = true }
+                } label: { Image(systemName: "magnifyingglass").font(.system(size: 11)) }
+                    .buttonStyle(WorkbenchIconButtonStyle())
+                    .padding(.trailing, 8)
+                    .accessibilityLabel(Copy.t("搜索当前文件", "Find in file", language: model.language))
+                    .help(Copy.t("搜索当前文件 ⌘F", "Find in file ⌘F", language: model.language))
+                    .keyboardShortcut("f", modifiers: .command)
+                    .disabled(!canSearchPreview)
+            }
         }
         .frame(height: WorkbenchChrome.rowHeight)
         .background(WorkbenchChrome.raised)
         .overlay(alignment: .bottom) {
             Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
         }
+    }
+
+    private func relativeDisplayPath(for filePath: String) -> String {
+        guard let project = model.selectedProject else { return URL(fileURLWithPath: filePath).lastPathComponent }
+        let root = URL(fileURLWithPath: project.path).path
+        let path = URL(fileURLWithPath: filePath).path
+        if path.hasPrefix(root + "/") { return String(path.dropFirst(root.count + 1)) }
+        return URL(fileURLWithPath: path).lastPathComponent
     }
 
     private func navigateSearch(_ direction: FileSearchNavigation.Direction) {
@@ -744,9 +865,12 @@ struct WorkbenchView: View {
     private func fileIcon(for path: String) -> String {
         switch URL(fileURLWithPath: path).pathExtension.lowercased() {
         case "swift": return "swift"
-        case "js", "ts", "tsx", "jsx": return "curlybraces"
-        case "json", "yaml", "yml": return "curlybraces.square"
-        case "md": return "doc.richtext"
+        case "js", "mjs", "cjs", "ts", "tsx", "jsx", "vue", "svelte": return "curlybraces"
+        case "json", "jsonc", "yaml", "yml", "toml": return "curlybraces.square"
+        case "xml", "html", "xhtml", "svg", "plist": return "chevron.left.forwardslash.chevron.right"
+        case "css", "scss", "less": return "paintbrush"
+        case "md", "markdown": return "doc.richtext"
+        case "sh", "bash", "zsh": return "terminal"
         default: return "doc.text"
         }
     }
@@ -826,6 +950,15 @@ struct WorkbenchView: View {
         case "md": return "Markdown"
         case "sh", "zsh": return "Shell"
         case "sql": return "SQL"
+        case "xml", "plist": return "XML"
+        case "html", "xhtml": return "HTML"
+        case "css": return "CSS"
+        case "scss": return "SCSS"
+        case "less": return "Less"
+        case "vue": return "Vue"
+        case "kt", "kts": return "Kotlin"
+        case "toml": return "TOML"
+        case "properties", "conf", "ini", "env": return "Config"
         default: return URL(fileURLWithPath: model.selectedFile).pathExtension.uppercased()
         }
     }

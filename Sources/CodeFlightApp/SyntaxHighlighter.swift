@@ -33,9 +33,9 @@ struct CodeSyntaxIndex: Sendable {
     }
 
     static func prepare(_ text: String, language: String) -> CodeSyntaxIndex {
-        let c: Set<String> = ["swift", "js", "mjs", "cjs", "ts", "tsx", "jsx", "java", "go", "rs", "php", "c", "h", "cpp", "hpp", "cs", "json", "jsonc", "sql", "kt", "kts", "scala", "dart", "vue", "svelte"]
-        let xml: Set<String> = ["xml", "html", "xhtml"]
-        let hash: Set<String> = ["py", "sh", "bash", "zsh", "yaml", "yml", "toml", "rb", "r", "env", "conf", "ini"]
+        let c: Set<String> = ["swift", "js", "mjs", "cjs", "ts", "tsx", "jsx", "java", "go", "rs", "php", "c", "h", "cpp", "hpp", "cs", "json", "jsonc", "sql", "kt", "kts", "scala", "dart", "vue", "svelte", "css", "scss", "less", "groovy", "gradle"]
+        let xml: Set<String> = ["xml", "html", "xhtml", "svg", "plist"]
+        let hash: Set<String> = ["py", "sh", "bash", "zsh", "yaml", "yml", "toml", "rb", "r", "env", "conf", "ini", "properties", "dockerfile", "makefile", "gitignore"]
         guard c.contains(language) || xml.contains(language) || hash.contains(language), !Task.isCancelled else {
             return CodeSyntaxIndex(language: language, tokens: [])
         }
@@ -150,9 +150,9 @@ enum SyntaxHighlighter {
     // Keeping this expression line-safe lets the visible-line renderer color
     // large build files without scanning the entire document on the main actor.
     private static let xmlStyle: NSRegularExpression? = try? NSRegularExpression(pattern: #"(?<comment><!--[\s\S]*?-->)|(?<string>"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(?<keyword></?[A-Za-z_:][A-Za-z0-9_.:-]*)|(?<type>\b[A-Za-z_:][A-Za-z0-9_.:-]*(?=\s*=))|(?<literal>\b(?:true|false|null)\b)|(?<number>\b\d+(?:\.\d+)?\b)"#)
-    private static let cLanguages: Set<String> = ["swift", "js", "mjs", "cjs", "ts", "tsx", "jsx", "java", "go", "rs", "php", "c", "h", "cpp", "hpp", "cs", "json", "jsonc", "sql", "kt", "kts", "scala", "dart", "vue", "svelte"]
-    private static let hashLanguages: Set<String> = ["py", "sh", "bash", "zsh", "yaml", "yml", "toml", "rb", "r", "env", "conf", "ini"]
-    private static let xmlLanguages: Set<String> = ["xml", "html", "xhtml"]
+    private static let cLanguages: Set<String> = ["swift", "js", "mjs", "cjs", "ts", "tsx", "jsx", "java", "go", "rs", "php", "c", "h", "cpp", "hpp", "cs", "json", "jsonc", "sql", "kt", "kts", "scala", "dart", "vue", "svelte", "css", "scss", "less", "groovy", "gradle"]
+    private static let hashLanguages: Set<String> = ["py", "sh", "bash", "zsh", "yaml", "yml", "toml", "rb", "r", "env", "conf", "ini", "properties", "dockerfile", "makefile", "gitignore"]
+    private static let xmlLanguages: Set<String> = ["xml", "html", "xhtml", "svg", "plist"]
     // Declaration names get the blue accent used by Xcode's source editor.
     // The expression is optional so a future Foundation regex change cannot
     // make preview rendering fail.
