@@ -46,18 +46,19 @@ final class GitCloneProgress: ObservableObject {
         if let error = request.validationError { failure = error; return }
         running = true; output = ""; failure = nil; cancelled = false
         let id = UUID(); taskID = id
-        Task {
+        Task { [weak self] in
             let result = await GitService.clone(request, taskID: id, credentials: credentials) { [weak self] chunk in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.output = String((self.output + chunk).suffix(16_000))
                 }
             }
-            running = false; taskID = nil
-            output = String(result.output.suffix(16_000))
-            if cancelled { return }
+            guard let self else { return }
+            self.running = false; self.taskID = nil
+            self.output = String(result.output.suffix(16_000))
+            if self.cancelled { return }
             if result.status == 0 { onSuccess(request.destination) }
-            else { failure = result.output.isEmpty ? "克隆未完成。 / Clone did not complete." : result.output }
+            else { self.failure = result.output.isEmpty ? "克隆未完成。 / Clone did not complete." : result.output }
         }
     }
 

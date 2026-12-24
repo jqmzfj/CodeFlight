@@ -15,6 +15,8 @@ struct GitChangesPanel: View {
     @State private var uncheckedTrackedPaths: Set<String> = []
     @State private var checkedUntrackedPaths: Set<String> = []
     @State private var search = ""
+    @State private var showSearch = false
+    @FocusState private var searchFocused: Bool
     @AppStorage("layout.gitChanges.stagedExpanded") private var stagedExpanded = true
     @AppStorage("layout.gitChanges.modifiedExpanded") private var modifiedExpanded = true
     @AppStorage("layout.gitChanges.untrackedExpanded") private var untrackedExpanded = true
@@ -252,6 +254,19 @@ struct GitChangesPanel: View {
             .buttonStyle(WorkbenchIconButtonStyle(tint: groupByDirectory ? Color.accentColor : nil))
             .help(text("按目录分组", "Group by directory"))
 
+            Button {
+                showSearch.toggle()
+                if showSearch {
+                    DispatchQueue.main.async { searchFocused = true }
+                } else {
+                    search = ""
+                }
+            } label: {
+                Image(systemName: "magnifyingglass").font(.system(size: 11))
+            }
+            .buttonStyle(WorkbenchIconButtonStyle(tint: (showSearch || !search.isEmpty) ? Color.accentColor : nil))
+            .help(text("筛选更改文件", "Filter changed files"))
+
             Spacer()
 
             Button {
@@ -295,6 +310,28 @@ struct GitChangesPanel: View {
                 WorkbenchSplit("changes.commit", axis: .horizontal, initial: 175,
                                minimum: 140, otherMinimum: 80, resizesSecond: true) {
                     VStack(spacing: 0) {
+                        if showSearch && !model.gitChanges.isEmpty {
+                            HStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass").font(.system(size: 10)).foregroundStyle(.secondary)
+                                TextField(text("筛选更改文件…", "Filter changed files…"), text: $search)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 11))
+                                    .focused($searchFocused)
+                                    .onExitCommand { search = ""; showSearch = false }
+                                if !search.isEmpty {
+                                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill").font(.system(size: 10.5)) }
+                                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                                }
+                            }
+                            .padding(.horizontal, 7)
+                            .frame(height: 22)
+                            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(searchFocused ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.08), lineWidth: 0.75)
+                            )
+                            .padding(.bottom, 5)
+                        }
                         if model.gitChanges.isEmpty {
                             VStack(spacing: 6) {
                                 Image(systemName: "checkmark.circle").font(.system(size: 22)).foregroundStyle(.green)
@@ -695,10 +732,12 @@ struct GitChangesPanel: View {
 
     private var visibleSelections: Set<GitChangeSelection> {
         var result: Set<GitChangeSelection> = []
-        if stagedExpanded { result.formUnion(staged.map { GitChangeSelection(path: $0.path, staged: true) }) }
-        if modifiedExpanded { result.formUnion(modified.map { GitChangeSelection(path: $0.path, staged: false) }) }
-        if untrackedExpanded { result.formUnion(untracked.map { GitChangeSelection(path: $0.path, staged: false) }) }
         if conflictsExpanded { result.formUnion(conflicted.map { GitChangeSelection(path: $0.path, staged: false) }) }
+        if modifiedExpanded {
+            let tracked = model.gitChanges.filter { !$0.isConflicted && $0.state != "??" && matches($0) }
+            result.formUnion(tracked.map { GitChangeSelection(path: $0.path, staged: $0.isStaged) })
+        }
+        if untrackedExpanded { result.formUnion(untracked.map { GitChangeSelection(path: $0.path, staged: $0.isStaged) }) }
         return result
     }
     private func pruneSelection() { selection.formIntersection(visibleSelections) }
@@ -1313,30 +1352,18 @@ struct GitChangeRowView: View {
                 Text("!").font(.system(size: 10, weight: .bold, design: .monospaced)).foregroundStyle(.red)
             } else if isHovering && !model.isGitBusy {
                 HStack(spacing: 3) {
-                    Button {
-                        model.gitFileAction(staged ? .unstage : .stage, path: change.path)
-                    } label: {
-                        Image(systemName: staged ? "minus" : "plus")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 15, height: 15)
-                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
-                    }
-                    .buttonStyle(.plain)
-                    .help(text(staged ? "取消暂存" : "暂存文件", staged ? "Unstage" : "Stage"))
-
-                    if !staged {
+                    if change.isUnstaged {
                         Button {
                             onPerformAction(.discard)
                         } label: {
                             Image(systemName: "arrow.uturn.backward")
                                 .font(.system(size: 8.5, weight: .medium))
                                 .foregroundStyle(.secondary)
-                                .frame(width: 15, height: 15)
-                                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
+                                .frame(width: 16, height: 16)
+                                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
                         }
                         .buttonStyle(.plain)
-                        .help(text("回滚工作区修改…", "Rollback working changes…"))
+                        .help(text("回滚工作区修改 ⌘⌥Z", "Rollback working changes ⌘⌥Z"))
                     }
 
                     Button {
@@ -1345,11 +1372,11 @@ struct GitChangeRowView: View {
                         Image(systemName: "arrow.up.forward.app")
                             .font(.system(size: 8.5, weight: .medium))
                             .foregroundStyle(.secondary)
-                            .frame(width: 15, height: 15)
-                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 3))
+                            .frame(width: 16, height: 16)
+                            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
                     }
                     .buttonStyle(.plain)
-                    .help(text("打开工作区文件", "Open working file"))
+                    .help(text("跳转到源码", "Jump to source"))
                 }
                 .transition(.opacity)
             }
