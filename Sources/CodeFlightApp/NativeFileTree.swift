@@ -285,11 +285,10 @@ struct NativeFileTree: NSViewRepresentable {
                 else if change.state.contains("D") { hasDeleted = true }
                 else { hasModified = true }
             }
-            // Match JetBrains IDEA Git file status semantics:
-            // Conflicted -> Red, Modified -> Blue, Added -> Green, Unversioned -> Rust-red, Deleted -> Gray
-            if hasModified { return .systemBlue }
+            // CodeFlight native macOS semantic Git status colors (adapts cleanly to Light/Dark & system accent).
+            if hasModified { return .controlAccentColor }
             if hasAdded { return .systemGreen }
-            if hasUntracked { return NSColor(srgbRed: 0.82, green: 0.36, blue: 0.30, alpha: 1) }
+            if hasUntracked { return .systemOrange }
             if hasDeleted { return .secondaryLabelColor }
             return nil
         }

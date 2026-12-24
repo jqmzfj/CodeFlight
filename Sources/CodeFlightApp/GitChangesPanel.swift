@@ -608,7 +608,7 @@ struct GitChangesPanel: View {
                 Text("\(selectedCount)/\(model.gitChanges.count) \(text("已勾选", "selected"))")
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
-                    .foregroundStyle(selectedCount > 0 ? Color(red: 0.30, green: 0.62, blue: 0.98) : Color.secondary)
+                    .foregroundStyle(selectedCount > 0 ? Color.accentColor : Color.secondary)
             }
 
             ZStack(alignment: .topLeading) {
@@ -1272,10 +1272,10 @@ struct GitChangeRowView: View {
 
     private var textColor: Color {
         if change.isConflicted { return Color.red }
-        if change.state == "??" { return Color(red: 0.85, green: 0.42, blue: 0.36) }
+        if change.state == "??" { return Color.orange }
         if change.state.hasPrefix("A") { return Color.green }
         if isDeleted { return Color.secondary }
-        if change.state.contains("M") || staged { return Color(red: 0.30, green: 0.62, blue: 0.98) }
+        if change.state.contains("M") || staged { return Color.accentColor }
         return Color(nsColor: .labelColor)
     }
 
