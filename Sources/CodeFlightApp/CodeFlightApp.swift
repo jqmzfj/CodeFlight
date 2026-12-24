@@ -73,6 +73,7 @@ final class WorkbenchModel: ObservableObject {
     @Published var gitNavigatorFocusRequest: UUID?
     @Published var fileSearchFocusRequest: UUID?
     @Published var terminalFocusRequest: UUID?
+    @Published var branchPopoverToggleRequest: UUID?
     /// Requests a visible bottom tool window without coupling the command menu
     /// to WorkbenchView's local SwiftUI state.
     @Published var bottomToolFocusRequest: BottomToolFocusRequest?
@@ -709,6 +710,62 @@ final class WorkbenchModel: ObservableObject {
         runGitOperation(project, presentError: false, completion: completion) {
             await GitService.amend(message: message, expectedHEAD: snapshot.hash, includeStaged: includeStaged, at: project.path)
         }
+    }
+
+    /// IDEA-style inline Amend: amends HEAD directly using the commit panel's
+    /// message and any staged changes, without interrupting the flow with a modal.
+    func amendInline(pushAfter: Bool = false, onComplete: (@MainActor (Bool) -> Void)? = nil) {
+        guard let project = selectedProject, !isGitBusy else { return }
+        let trimmed = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            errorMessage = Copy.t("请输入修正后的提交说明。", "Enter a commit message before amending.", language: language)
+            return
+        }
+        let message = commitMessage
+        let includeStaged = gitChanges.contains(where: \.isStaged)
+        runGitOperation(project, onSuccess: {
+            if self.commitDrafts[project.path] == message { self.commitDrafts[project.path] = nil }
+            if self.selectedProjectID == project.id, self.commitMessage == message { self.commitMessage = "" }
+            onComplete?(true)
+            if pushAfter { self.gitSyncKind = .push }
+        }) {
+            guard let snapshot = await GitService.amendSnapshot(at: project.path) else {
+                return CommandResult(output: "无法读取最近一次提交，可能尚未有提交或处于合并/变基状态。 / Cannot read the last commit.", status: 1)
+            }
+            return await GitService.amend(message: message, expectedHEAD: snapshot.hash, includeStaged: includeStaged, at: project.path)
+        }
+    }
+
+    /// IDEA-style Undo Commit: soft-resets HEAD~1 so changes return to the commit
+    /// panel and restores the undone commit's message into the editor draft.
+    func undoLastCommit() {
+        guard let project = selectedProject, !isGitBusy, isGitRepository, gitOperationState == nil else { return }
+        guard confirmDestructive(
+            title: Copy.t("撤回最近一次提交？", "Undo last commit?", language: language),
+            message: Copy.t("将执行软重置（git reset --soft HEAD~1），保留所有代码修改并将原提交说明恢复到提交框中。", "Runs git reset --soft HEAD~1, keeping all changes in the commit panel and restoring the commit message.", language: language)
+        ) else { return }
+        runGitOperation(project, label: "undoLastCommit") {
+            let outcome = await GitService.undoLastCommit(at: project.path)
+            if outcome.result.status == 0, let restored = outcome.restoredMessage, !restored.isEmpty {
+                await MainActor.run {
+                    if self.selectedProjectID == project.id {
+                        self.commitMessage = restored
+                        self.commitDrafts[project.path] = restored
+                    }
+                }
+            }
+            return outcome.result
+        }
+    }
+
+    /// IDEA-style Rollback (`⌘⌥Z`) for the currently active file in the editor/diff.
+    func rollbackCurrentFile() {
+        guard let project = selectedProject, !isGitBusy, isGitRepository else { return }
+        let prefix = project.path + "/"
+        guard selectedFile.hasPrefix(prefix) else { return }
+        let relative = String(selectedFile.dropFirst(prefix.count))
+        guard let change = gitChanges.first(where: { $0.path == relative && $0.isUnstaged && !$0.isConflicted }) else { return }
+        gitBatchFileAction(.discard, changes: [change])
     }
 
     func commitChanges(pushAfter: Bool = false) {
@@ -2662,6 +2719,30 @@ struct WorkbenchCommands: Commands {
                     model.persistPreferences()
                 }.keyboardShortcut("d", modifiers: [.command, .shift])
             }
+        }
+        CommandMenu("Git") {
+            Button(Copy.t("提交更改", "Commit Changes", language: model.language)) { model.gitNavigatorFocusRequest = UUID() }
+                .disabled(model.selectedProjectID == nil)
+            Button(Copy.t("更新项目 (Pull)…", "Update Project (Pull)…", language: model.language)) { model.gitAction(.pull) }
+                .keyboardShortcut("t", modifiers: .command)
+                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy)
+            Button(Copy.t("推送 (Push)…", "Push…", language: model.language)) { model.gitAction(.push) }
+                .keyboardShortcut("k", modifiers: [.command, .shift])
+                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy)
+            Button(Copy.t("获取远程更新 (Fetch)", "Fetch", language: model.language)) { model.gitAction(.fetch) }
+                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy)
+            Divider()
+            Button(Copy.t("分支与仓库操作…", "Branches & VCS Operations…", language: model.language)) { model.branchPopoverToggleRequest = UUID() }
+                .keyboardShortcut("v", modifiers: .control)
+                .disabled(model.selectedProjectID == nil)
+            Button(Copy.t("回滚当前文件更改…", "Rollback Current File…", language: model.language)) { model.rollbackCurrentFile() }
+                .keyboardShortcut("z", modifiers: [.command, .option])
+                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy || model.selectedFile.isEmpty)
+            Button(Copy.t("撤回最近一次提交…", "Undo Last Commit…", language: model.language)) { model.undoLastCommit() }
+                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy || model.gitCommits.isEmpty || model.gitOperationState != nil)
+            Divider()
+            Button(Copy.t("打开 Git 日志", "Show Git Log", language: model.language)) { model.focusBottomTool(.gitTree) }
+                .disabled(model.selectedProjectID == nil)
         }
         CommandMenu(Copy.t("编辑器", "Editor", language: model.language)) {
             Button(Copy.t("放大字号", "Increase Font Size", language: model.language)) { model.adjustEditorFontSize(by: 1) }

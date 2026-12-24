@@ -68,6 +68,40 @@ extension GitService {
         return await CommandRunner.run(command: "\(credentials.git) fetch --prune -- \(Shell.quote(remote))", cwd: path, environment: credentials.environment)
     }
 
+    /// Lists commits that would be pushed from HEAD to `remote/branch` (like IDEA's Push dialog).
+    /// When the remote tracking branch does not exist yet, returns up to `limit` commits from HEAD.
+    static func outgoingCommits(remote: String, branch: String, at path: String, limit: Int = 50) async -> (commits: [GitCommit], isNewRemoteBranch: Bool) {
+        let trimmedBranch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !remote.isEmpty, !trimmedBranch.isEmpty else { return ([], false) }
+        let remoteRef = "refs/remotes/\(remote)/\(trimmedBranch)"
+        let refExists = await CommandRunner.run(command: "git rev-parse --verify --quiet \(Shell.quote(remoteRef))", cwd: path).status == 0
+        let range = refExists ? "\(Shell.quote(remoteRef))..HEAD" : "HEAD"
+        let result = await CommandRunner.run(
+            command: "git log -n \(limit) --date=short --format=%H%x1f%s%x1f%an%x1f%ad \(range)",
+            cwd: path
+        )
+        guard result.status == 0 else { return ([], !refExists) }
+        let commits = result.output
+            .split(separator: "\n", omittingEmptySubsequences: true)
+            .compactMap { line -> GitCommit? in
+                let parts = line.split(separator: "\u{1f}", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
+                guard parts.count == 4 else { return nil }
+                return GitCommit(hash: parts[0], subject: parts[1], author: parts[2], date: parts[3])
+            }
+        return (commits, !refExists)
+    }
+
+    static func undoLastCommit(at path: String) async -> (result: CommandResult, restoredMessage: String?) {
+        let hasParent = await CommandRunner.run(command: "git rev-parse --verify --quiet HEAD~1", cwd: path).status == 0
+        guard hasParent else {
+            return (CommandResult(output: "当前提交没有父提交，无法撤回初始提交。 / Cannot undo the initial commit.", status: 1), nil)
+        }
+        let messageResult = await CommandRunner.run(command: "git log -1 --format=%B HEAD", cwd: path)
+        let restored = messageResult.status == 0 ? messageResult.output.trimmingCharacters(in: .whitespacesAndNewlines) : nil
+        let reset = await CommandRunner.run(command: "git reset --soft HEAD~1", cwd: path)
+        return (reset, reset.status == 0 ? restored : nil)
+    }
+
     private static func validSyncTarget(remote: String, branch: String, at path: String) async -> Bool {
         guard !remote.isEmpty, !branch.isEmpty, !remote.hasPrefix("-"), !branch.hasPrefix("-") else { return false }
         let names = await remotes(at: path).map(\.name)
@@ -95,6 +129,11 @@ struct GitSyncSheet: View {
     @State private var forcePush = false
     @State private var forceSnapshot: GitForcePushSnapshot?
     @State private var forceLoading = false
+    @State private var outgoingCommits: [GitCommit] = []
+    @State private var outgoingIsNewBranch = false
+    @State private var outgoingLoading = false
+    @State private var expandedCommitHash: String?
+    @State private var expandedCommitFiles: [String: [String]] = [:]
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
     private var isPush: Bool { kind == .push }
     private var canSubmit: Bool {
@@ -127,6 +166,7 @@ struct GitSyncSheet: View {
                         .accessibilityLabel(isPush ? text("目标分支", "Target branch") : text("来源分支", "Source branch"))
                 }
                 if isPush {
+                    outgoingCommitsSection
                     Toggle(text("设置为当前分支的上游", "Set as upstream for the current branch"), isOn: $setUpstream).disabled(submitting)
                     Toggle(text("强制推送（带提交校验）", "Force push with lease"), isOn: $forcePush).disabled(submitting)
                     if forcePush {
@@ -174,6 +214,19 @@ struct GitSyncSheet: View {
                minHeight: 360, idealHeight: 520, maxHeight: .infinity,
                alignment: .topLeading)
         .resizableSheet(minimumWidth: 520, minimumHeight: 360, language: model.language)
+        .task(id: "\(isPush)-\(remote)-\(branch)") {
+            guard isPush, !remote.isEmpty, !branch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  let project = model.selectedProject else {
+                outgoingCommits = []; outgoingIsNewBranch = false; outgoingLoading = false
+                return
+            }
+            outgoingLoading = true
+            let result = await GitService.outgoingCommits(remote: remote, branch: branch, at: project.path)
+            guard !Task.isCancelled else { return }
+            outgoingCommits = result.commits
+            outgoingIsNewBranch = result.isNewRemoteBranch
+            outgoingLoading = false
+        }
         .task(id: "\(forcePush)-\(remote)-\(branch)") {
             forceSnapshot = nil; forceLoading = false
             guard forcePush, isPush, let project = model.selectedProject else { return }
@@ -197,5 +250,127 @@ struct GitSyncSheet: View {
         .onChange(of: remote) { _ in failure = nil }
         .onChange(of: branch) { _ in failure = nil }
         .onChange(of: model.selectedProjectID) { _ in dismiss() }
+    }
+
+    @ViewBuilder
+    private var outgoingCommitsSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(text("待推送提交", "Outgoing commits"))
+                    .font(.system(size: 11, weight: .semibold))
+                if outgoingLoading {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Text("\(outgoingCommits.count)")
+                        .font(.system(size: 10, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.primary.opacity(0.06), in: Capsule())
+                }
+                if outgoingIsNewBranch {
+                    Text(text("新远程分支", "New remote branch"))
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color.accentColor)
+                }
+                Spacer()
+            }
+
+            if !outgoingLoading && outgoingCommits.isEmpty {
+                Text(text("本地没有领先于 \(remote)/\(branch) 的新提交。", "No outgoing commits ahead of \(remote)/\(branch)."))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
+            } else if !outgoingCommits.isEmpty {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(outgoingCommits) { commit in
+                            let expanded = expandedCommitHash == commit.hash
+                            VStack(alignment: .leading, spacing: 4) {
+                                Button {
+                                    toggleExpandedCommit(commit.hash)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                                            .font(.system(size: 8.5, weight: .semibold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 10)
+                                        Text(String(commit.hash.prefix(7)))
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundStyle(.secondary)
+                                        Text(commit.subject)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                        Spacer(minLength: 6)
+                                        Text(commit.author)
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                        Text(commit.date)
+                                            .font(.system(size: 10))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.tertiary)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 5)
+                                    .workbenchRowHover(selected: expanded)
+                                }
+                                .buttonStyle(.plain)
+
+                                if expanded {
+                                    let files = expandedCommitFiles[commit.hash] ?? []
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        if files.isEmpty {
+                                            Text(text("正在读取变更文件…", "Loading changed files…"))
+                                                .font(.system(size: 10))
+                                                .foregroundStyle(.tertiary)
+                                        } else {
+                                            ForEach(files, id: \.self) { file in
+                                                HStack(spacing: 6) {
+                                                    Image(systemName: "doc.text")
+                                                        .font(.system(size: 9.5))
+                                                        .foregroundStyle(.secondary)
+                                                    Text(file)
+                                                        .font(.system(size: 10.5, design: .monospaced))
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
+                                                        .truncationMode(.middle)
+                                                }
+                                            }
+                                        }
+                                    }
+                                    .padding(.leading, 26)
+                                    .padding(.trailing, 8)
+                                    .padding(.bottom, 6)
+                                }
+                            }
+                        }
+                    }
+                    .padding(4)
+                }
+                .frame(minHeight: 96, maxHeight: 170)
+                .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
+                )
+            }
+        }
+    }
+
+    private func toggleExpandedCommit(_ hash: String) {
+        if expandedCommitHash == hash {
+            expandedCommitHash = nil
+            return
+        }
+        expandedCommitHash = hash
+        guard expandedCommitFiles[hash] == nil, let project = model.selectedProject else { return }
+        Task {
+            let files = await GitService.commitFiles(hash, at: project.path)
+            guard !Task.isCancelled else { return }
+            expandedCommitFiles[hash] = files
+        }
     }
 }

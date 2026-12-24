@@ -9,6 +9,8 @@ enum PaletteCommand: String, CaseIterable {
         case .open: return "⌘O"
         case .run: return "⌘R"
         case .stop: return "⌘."
+        case .pull: return "⌘T"
+        case .push: return "⌘⇧K"
         case .settings: return "⌘,"
         default: return nil
         }

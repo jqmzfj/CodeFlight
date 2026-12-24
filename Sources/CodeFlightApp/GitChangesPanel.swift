@@ -17,6 +17,7 @@ struct GitChangesPanel: View {
     @AppStorage("layout.gitChanges.modifiedExpanded") private var modifiedExpanded = true
     @AppStorage("layout.gitChanges.untrackedExpanded") private var untrackedExpanded = true
     @AppStorage("layout.gitChanges.conflictsExpanded") private var conflictsExpanded = true
+    @AppStorage("layout.gitChanges.groupByDirectory") private var groupByDirectory = false
     @FocusState private var messageFocused: Bool
 
     enum CommitTab: String {
@@ -161,7 +162,7 @@ struct GitChangesPanel: View {
             }
             .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(discardables.isEmpty || model.isGitBusy)
-            .help(text("回滚所选工作区修改…", "Rollback selected working changes…"))
+            .help(text("回滚所选工作区修改 ⌘⌥Z", "Rollback selected working changes ⌘⌥Z"))
 
             Button {
                 if let first = selection.first, let change = model.gitChanges.first(where: { $0.path == first.path }) {
@@ -200,6 +201,14 @@ struct GitChangesPanel: View {
             }
             .buttonStyle(WorkbenchIconButtonStyle())
             .help(text("定位当前文件", "Select current file"))
+
+            Button {
+                groupByDirectory.toggle()
+            } label: {
+                Image(systemName: "folder").font(.system(size: 11))
+            }
+            .buttonStyle(WorkbenchIconButtonStyle(tint: groupByDirectory ? Color.accentColor : nil))
+            .help(text("按目录分组", "Group by directory"))
 
             Spacer()
 
@@ -328,18 +337,7 @@ struct GitChangesPanel: View {
                 )
                 .listRowSeparator(.hidden)
                 if modifiedExpanded {
-                    ForEach(modifiedFiles) { change in
-                        GitChangeRowView(
-                            change: change,
-                            staged: change.isStaged,
-                            model: model,
-                            onOpenWorkingFile: { openWorkingFile(change) },
-                            onPerformAction: { perform($0, clicked: change, staged: change.isStaged) },
-                            actionTitle: { actionTitle($0, clicked: change, staged: change.isStaged) }
-                        )
-                        .tag(GitChangeSelection(path: change.path, staged: change.isStaged))
-                        .listRowSeparator(.hidden)
-                    }
+                    changeRows(modifiedFiles, forceUnstaged: false)
                 }
             }
 
@@ -353,18 +351,7 @@ struct GitChangesPanel: View {
                 )
                 .listRowSeparator(.hidden)
                 if untrackedExpanded {
-                    ForEach(untracked) { change in
-                        GitChangeRowView(
-                            change: change,
-                            staged: change.isStaged,
-                            model: model,
-                            onOpenWorkingFile: { openWorkingFile(change) },
-                            onPerformAction: { perform($0, clicked: change, staged: change.isStaged) },
-                            actionTitle: { actionTitle($0, clicked: change, staged: change.isStaged) }
-                        )
-                        .tag(GitChangeSelection(path: change.path, staged: change.isStaged))
-                        .listRowSeparator(.hidden)
-                    }
+                    changeRows(untracked, forceUnstaged: false)
                 }
             }
 
@@ -380,6 +367,68 @@ struct GitChangesPanel: View {
             Button(action: toggleSelected) { EmptyView() }
                 .keyboardShortcut(.space, modifiers: [])
                 .opacity(0)
+        }
+    }
+
+    @ViewBuilder
+    private func changeRows(_ items: [GitChange], forceUnstaged: Bool) -> some View {
+        if groupByDirectory {
+            let grouped = Dictionary(grouping: items) { change -> String in
+                change.path.contains("/") ? (change.path as NSString).deletingLastPathComponent : "."
+            }
+            let sortedDirs = grouped.keys.sorted()
+            ForEach(sortedDirs, id: \.self) { dir in
+                let dirItems = grouped[dir] ?? []
+                if dir != "." {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                        Text(dir)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("\(dirItems.count)")
+                            .font(.system(size: 9.5))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.leading, 14)
+                    .frame(height: 18)
+                    .listRowSeparator(.hidden)
+                }
+                ForEach(dirItems) { change in
+                    let isStaged = forceUnstaged ? false : change.isStaged
+                    GitChangeRowView(
+                        change: change,
+                        staged: isStaged,
+                        showDirectory: false,
+                        model: model,
+                        onOpenWorkingFile: { openWorkingFile(change) },
+                        onPerformAction: { perform($0, clicked: change, staged: isStaged) },
+                        actionTitle: { actionTitle($0, clicked: change, staged: isStaged) }
+                    )
+                    .padding(.leading, dir == "." ? 0 : 14)
+                    .tag(GitChangeSelection(path: change.path, staged: isStaged))
+                    .listRowSeparator(.hidden)
+                }
+            }
+        } else {
+            ForEach(items) { change in
+                let isStaged = forceUnstaged ? false : change.isStaged
+                GitChangeRowView(
+                    change: change,
+                    staged: isStaged,
+                    model: model,
+                    onOpenWorkingFile: { openWorkingFile(change) },
+                    onPerformAction: { perform($0, clicked: change, staged: isStaged) },
+                    actionTitle: { actionTitle($0, clicked: change, staged: isStaged) }
+                )
+                .tag(GitChangeSelection(path: change.path, staged: isStaged))
+                .listRowSeparator(.hidden)
+            }
         }
     }
 
@@ -541,36 +590,41 @@ struct GitChangesPanel: View {
             }
 
             HStack(spacing: 8) {
+                let canAmendInline = isAmending && !model.isGitBusy && !model.gitCommits.isEmpty && model.gitOperationState == nil && !model.gitChanges.contains(where: \.isConflicted) && !model.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 Button {
                     if isAmending {
-                        showAmendSheet = true
+                        model.amendInline(pushAfter: false) { succeeded in
+                            if succeeded { isAmending = false }
+                        }
                     } else {
                         model.commitChanges()
                     }
                 } label: {
-                    Text(text("提交(T)", "Commit(T)"))
+                    Text(isAmending ? text("修正提交(T)", "Amend Commit(T)") : text("提交(T)", "Commit(T)"))
                         .font(.system(size: 11))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                 }
-                .buttonStyle(.bordered)
-                .disabled(!canCommit && !isAmending)
+                .buttonStyle(.borderedProminent)
+                .disabled(isAmending ? !canAmendInline : !canCommit)
                 .keyboardShortcut(.return, modifiers: .command)
 
                 Button {
                     if isAmending {
-                        showAmendSheet = true
+                        model.amendInline(pushAfter: true) { succeeded in
+                            if succeeded { isAmending = false }
+                        }
                     } else {
                         model.commitChanges(pushAfter: true)
                     }
                 } label: {
-                    Text(text("提交并推送(P)…", "Commit and Push(P)…"))
+                    Text(isAmending ? text("修正并推送(P)…", "Amend and Push(P)…") : text("提交并推送(P)…", "Commit and Push(P)…"))
                         .font(.system(size: 11))
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                 }
                 .buttonStyle(.bordered)
-                .disabled(!canCommit && !isAmending)
+                .disabled(isAmending ? !canAmendInline : !canCommit)
 
                 Spacer()
 
@@ -1152,6 +1206,7 @@ struct GitChangesPanel: View {
 struct GitChangeRowView: View {
     let change: GitChange
     let staged: Bool
+    var showDirectory: Bool = true
     @ObservedObject var model: WorkbenchModel
     let onOpenWorkingFile: () -> Void
     let onPerformAction: (GitFileAction) -> Void
@@ -1162,12 +1217,14 @@ struct GitChangeRowView: View {
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
     private var filename: String { URL(fileURLWithPath: change.path).lastPathComponent }
     private var dir: String { change.path.contains("/") ? (change.path as NSString).deletingLastPathComponent : "" }
+    private var isDeleted: Bool { change.state.contains("D") }
 
     private var textColor: Color {
         if change.isConflicted { return Color.red }
-        if change.state == "??" { return Color(red: 0.88, green: 0.44, blue: 0.44) }
-        if change.state.contains("M") || staged { return Color(red: 0.38, green: 0.68, blue: 1.0) }
-        if change.state.contains("D") { return Color.secondary }
+        if change.state == "??" { return Color(red: 0.85, green: 0.42, blue: 0.36) }
+        if change.state.hasPrefix("A") { return Color.green }
+        if isDeleted { return Color.secondary }
+        if change.state.contains("M") || staged { return Color(red: 0.30, green: 0.62, blue: 0.98) }
         return Color(nsColor: .labelColor)
     }
 
@@ -1190,9 +1247,10 @@ struct GitChangeRowView: View {
             Text(filename)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(textColor)
+                .strikethrough(isDeleted)
                 .lineLimit(1)
 
-            if !dir.isEmpty {
+            if showDirectory && !dir.isEmpty {
                 Text(dir)
                     .font(.system(size: 10))
                     .foregroundStyle(Color.secondary.opacity(0.62))
@@ -1405,9 +1463,13 @@ struct GitDiffWorkspace: View {
                         Button(text("打开工作区文件", "Open working file")) { model.openFilePath(model.selectedFile) }
                     }
                 } else {
-                    Button { move(-1) } label: { Image(systemName: "chevron.up") }.disabled(index == nil || index == 0).help(text("上一个文件", "Previous file"))
-                    Button { move(1) } label: { Image(systemName: "chevron.down") }.disabled(index == nil || index == entries.count - 1).help(text("下一个文件", "Next file"))
-                    if let index { Text("\(index + 1)/\(entries.count)").font(.system(size: 10)).foregroundStyle(.secondary) }
+                    Button { move(-1) } label: { Image(systemName: "chevron.up").font(.system(size: 10)) }
+                        .buttonStyle(WorkbenchIconButtonStyle())
+                        .disabled(index == nil || index == 0).help(text("上一个文件", "Previous file"))
+                    Button { move(1) } label: { Image(systemName: "chevron.down").font(.system(size: 10)) }
+                        .buttonStyle(WorkbenchIconButtonStyle())
+                        .disabled(index == nil || index == entries.count - 1).help(text("下一个文件", "Next file"))
+                    if let index { Text("\(index + 1)/\(entries.count)").font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary) }
                     Divider().frame(height: 14)
                     if let change {
                         Picker("", selection: Binding(get: { model.diffIsStaged }, set: { model.openDiff(change, staged: $0) })) {
@@ -1416,7 +1478,15 @@ struct GitDiffWorkspace: View {
                         }.pickerStyle(.segmented).frame(maxWidth: 160).controlSize(.small)
                         Text(model.diffIsStaged ? "HEAD → Index" : change.state == "??" ? text("未跟踪文件", "Untracked file") : "Index → Working Tree").font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
                         Spacer(minLength: 0)
-                        Button { model.openFilePath(model.selectedFile) } label: { Image(systemName: "doc.text") }.help(text("打开工作区文件", "Open working file"))
+                        if !model.diffIsStaged && !change.isConflicted {
+                            Button { model.gitBatchFileAction(.discard, changes: [change]) } label: { Image(systemName: "arrow.uturn.backward").font(.system(size: 10.5)) }
+                                .buttonStyle(WorkbenchIconButtonStyle())
+                                .disabled(model.isGitBusy)
+                                .help(text("回滚此文件更改 ⌘⌥Z", "Rollback file changes ⌘⌥Z"))
+                        }
+                        Button { model.openFilePath(model.selectedFile) } label: { Image(systemName: "doc.text").font(.system(size: 10.5)) }
+                            .buttonStyle(WorkbenchIconButtonStyle())
+                            .help(text("跳转到源码", "Jump to source"))
                         Button(model.diffIsStaged ? text("取消暂存", "Unstage") : text("暂存", "Stage")) { model.gitFileAction(model.diffIsStaged ? .unstage : .stage, path: change.path) }
                             .disabled(model.isGitBusy || change.isConflicted).controlSize(.small)
                     } else { Spacer() }

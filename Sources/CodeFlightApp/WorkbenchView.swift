@@ -106,6 +106,10 @@ struct WorkbenchView: View {
             DispatchQueue.main.async { fileSearchFocused = true }
         }
         .onChange(of: model.terminalFocusRequest) { _ in revealBottomTool(.console) }
+        .onChange(of: model.branchPopoverToggleRequest) { _ in
+            guard model.selectedProjectID != nil else { return }
+            showBranches.toggle()
+        }
         .onChange(of: model.bottomToolFocusRequest) { request in handleBottomToolFocus(request) }
         .onChange(of: model.bottomToolToggleRequest) { _ in
             guard model.selectedProjectID != nil else { return }

@@ -667,8 +667,7 @@ struct GitHistoryPanel: View {
         .foregroundStyle(.primary)
         .padding(.horizontal, 8)
         .frame(height: GitGraphCell.rowHeight)
-        .background(selected ? WorkbenchChrome.selectedSurface : .clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .workbenchRowHover(selected: selected, cornerRadius: 6)
         .onTapGesture { history.selectedHash = commit.hash }
         .contextMenu { commitActions(commit) }
         .accessibilityElement(children: .combine)
@@ -687,7 +686,13 @@ struct GitHistoryPanel: View {
     }
     @ViewBuilder private func commitActions(_ commit: GitCommit) -> some View {
         Button(text("复制完整哈希", "Copy full hash")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(commit.hash, forType: .string) }
+        Button(text("复制提交说明", "Copy commit message")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(commit.subject, forType: .string) }
         Divider()
+        if historyScope == "HEAD", commit.hash == history.commits.first?.hash {
+            Button(text("撤回提交… (Undo Commit)", "Undo Commit…")) { model.undoLastCommit() }
+                .disabled(model.isGitBusy || model.gitOperationState != nil)
+            Divider()
+        }
         Button(text("从此提交新建分支…", "New branch from this commit…")) { branchCommit = commit }.disabled(model.isGitBusy)
         Divider()
         Button(text("撤销此提交…", "Revert commit…")) { commitPrompt = GitHistoryPrompt(kind: .revert, commit: commit) }.disabled(model.isGitBusy || model.gitOperationState != nil)
