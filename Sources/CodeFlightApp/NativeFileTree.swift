@@ -352,12 +352,6 @@ struct NativeFileTree: NSViewRepresentable {
                 add("新建文件夹…", "New folder…") { model.promptCreateFolder(inDirectory: file.path) }
             } else {
                 add("打开文件", "Open file") { model.openFile(file) }
-                add("编辑文件", "Edit file") {
-                    model.openFile(file)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        if model.selectedFile == file.path { model.beginEditingCurrentFile() }
-                    }
-                }
                 if model.isGitRepository {
                     menu.addItem(.separator())
                     add("文件历史", "File history") { model.showFileHistory(file.path) }

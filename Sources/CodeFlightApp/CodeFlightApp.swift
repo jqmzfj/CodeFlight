@@ -155,8 +155,9 @@ final class WorkbenchModel: ObservableObject {
     @Published var openFiles: [String] = []
     @Published var fileContent = ""
     @Published var filePreviewDocument: FilePreviewDocument?
-    @Published var isEditingFile = false
     @Published var editorDraft = ""
+    @Published var externalConflictPath: String?
+    @Published var autoSaveNotice: String?
     @Published var diffContent = ""
     @Published var diffIsStaged = false
     @Published var historyCommit: String?
@@ -201,6 +202,10 @@ final class WorkbenchModel: ObservableObject {
     private var projectRefreshTask: Task<Void, Never>?
     private var projectSnapshots: [UUID: ProjectSnapshot] = [:]
     private var lastActivationRefreshAt: Date?
+    private var loadedFileRevision: FileRevision?
+    private var autoSaveTask: Task<Void, Never>?
+    private var autoSaveNoticeTask: Task<Void, Never>?
+    private var autoSaveGitRefreshTask: Task<Void, Never>?
     var selectedCommitChangePaths: Set<String> = []
     var previewWasClosed = false
     private var refreshID = UUID()
@@ -855,7 +860,9 @@ final class WorkbenchModel: ObservableObject {
         guard !showRunSettings, confirmSheetQuit == nil else { return }
         guard selectedProjectID != project.id, projects.contains(where: { $0.id == project.id }) else { return }
         guard canLeaveConflict(), canLeaveUnsavedEdits() else { return }
-        isEditingFile = false
+        autoSaveTask?.cancel()
+        externalConflictPath = nil
+        loadedFileRevision = nil
         editorDraft = ""
         PreviewTrace.shared?.cancel()
         rememberProjectEditor()
@@ -900,6 +907,8 @@ final class WorkbenchModel: ObservableObject {
             selectedFile = cached.selectedFile
             openFiles = cached.openFiles
             fileContent = cached.fileContent
+            editorDraft = cached.fileContent
+            loadedFileRevision = cached.selectedFile.isEmpty ? nil : FileRevision.read(cached.selectedFile)
             filePreviewDocument = cached.filePreviewDocument
             diffContent = cached.diffContent
             diffIsStaged = cached.diffIsStaged
@@ -1146,57 +1155,103 @@ final class WorkbenchModel: ObservableObject {
         }
     }
 
-    var hasUnsavedEdits: Bool { isEditingFile && editorDraft != fileContent }
+    /// Lightweight edit-in-place threshold (512 KB). Larger or truncated files
+    /// automatically fall back to the sparse read-only preview engine.
+    static let inlineEditByteLimit = 512 * 1024
 
-    var canEditCurrentFile: Bool {
+    var hasUnsavedEdits: Bool {
+        shouldUseInlineEditor && editorDraft != fileContent
+    }
+
+    var shouldUseInlineEditor: Bool {
         guard !selectedFile.isEmpty, diffContent.isEmpty, conflictDocument == nil, historyCommit == nil else { return false }
         guard let doc = filePreviewDocument else { return false }
         if doc.truncated { return false }
-        return doc.kind == .text || doc.kind == .empty
+        guard doc.kind == .text || doc.kind == .empty else { return false }
+        return doc.text.utf8.count <= Self.inlineEditByteLimit
     }
 
+    /// IDEA-style seamless auto-save on navigation/blur/quit: silently flushes
+    /// pending edits to disk when no external modification conflict exists.
     func canLeaveUnsavedEdits() -> Bool {
         guard hasUnsavedEdits else { return true }
+        if flushAutoSave(forceOverwrite: false, scheduleGitRefresh: false) {
+            return true
+        }
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = Copy.t("是否保存对当前文件的修改？", "Save changes to the current file?", language: language)
+        alert.messageText = Copy.t("文件已在外部被修改，是否覆盖保存？", "The file was modified externally. Overwrite it?", language: language)
         alert.informativeText = URL(fileURLWithPath: selectedFile).lastPathComponent
-        alert.addButton(withTitle: Copy.t("保存", "Save", language: language))
-        alert.addButton(withTitle: Copy.t("放弃更改", "Discard", language: language))
+        alert.addButton(withTitle: Copy.t("用当前修改覆盖", "Overwrite with my changes", language: language))
+        alert.addButton(withTitle: Copy.t("放弃我的修改", "Discard my changes", language: language))
         alert.addButton(withTitle: Copy.t("取消", "Cancel", language: language)).keyEquivalent = "\u{1b}"
         switch alert.runModal() {
         case .alertFirstButtonReturn:
-            return saveCurrentFile()
+            return flushAutoSave(forceOverwrite: true, scheduleGitRefresh: false)
         case .alertSecondButtonReturn:
-            isEditingFile = false
-            editorDraft = ""
+            autoSaveTask?.cancel()
+            externalConflictPath = nil
+            editorDraft = fileContent
             return true
         default:
             return false
         }
     }
 
-    func beginEditingCurrentFile() {
-        guard canEditCurrentFile else { return }
-        editorDraft = fileContent
-        isEditingFile = true
+    func updateEditorDraft(_ newValue: String, debounceNanoseconds: UInt64 = 600_000_000) {
+        editorDraft = newValue
+        guard shouldUseInlineEditor else { return }
+        if externalConflictPath == selectedFile {
+            // Keep conflict banner visible until resolved explicitly.
+            return
+        }
+        autoSaveTask?.cancel()
+        guard newValue != fileContent else { return }
+        let expectedPath = selectedFile
+        autoSaveTask = Task { @MainActor [weak self] in
+            if debounceNanoseconds > 0 {
+                try? await Task.sleep(nanoseconds: debounceNanoseconds)
+            }
+            guard !Task.isCancelled, let self, self.selectedFile == expectedPath else { return }
+            _ = self.flushAutoSave(forceOverwrite: false)
+        }
     }
 
     @discardableResult
-    func saveCurrentFile() -> Bool {
-        guard isEditingFile, !selectedFile.isEmpty else { return false }
+    func flushAutoSave(forceOverwrite: Bool = false, scheduleGitRefresh: Bool = true) -> Bool {
+        autoSaveTask?.cancel()
+        guard shouldUseInlineEditor, !selectedFile.isEmpty else { return true }
+        guard editorDraft != fileContent else {
+            externalConflictPath = nil
+            return true
+        }
         let path = selectedFile
         let content = editorDraft
+        if !forceOverwrite, let expectedRevision = loadedFileRevision,
+           let diskRevision = FileRevision.read(path),
+           diskRevision != expectedRevision {
+            externalConflictPath = path
+            return false
+        }
         do {
             try FileManagementService.writeText(content, to: path)
             fileContent = content
             filePreviewDocument = content.isEmpty
                 ? FilePreviewDocument(text: "", kind: .empty)
                 : FilePreviewDocument(text: content, kind: .text)
+            loadedFileRevision = FileRevision.read(path)
+            externalConflictPath = nil
+            showAutoSaveNotice()
             Task {
                 await PreviewCache.shared.invalidate(path: path)
-                if let project = selectedProject {
-                    await refreshProject(project)
+            }
+            if scheduleGitRefresh, let project = selectedProject {
+                autoSaveGitRefreshTask?.cancel()
+                let projectSnapshot = project
+                autoSaveGitRefreshTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(nanoseconds: 900_000_000)
+                    guard !Task.isCancelled, let self, self.selectedProjectID == projectSnapshot.id, !self.isGitBusy else { return }
+                    await self.refreshProject(projectSnapshot)
                 }
             }
             return true
@@ -1206,11 +1261,36 @@ final class WorkbenchModel: ObservableObject {
         }
     }
 
-    func finishEditingCurrentFile() {
-        guard isEditingFile else { return }
-        guard canLeaveUnsavedEdits() else { return }
-        isEditingFile = false
-        editorDraft = ""
+    func reloadExternalFile() {
+        guard !selectedFile.isEmpty else { return }
+        let path = selectedFile
+        autoSaveTask?.cancel()
+        externalConflictPath = nil
+        Task {
+            await PreviewCache.shared.invalidate(path: path)
+            let fresh = await Task.detached(priority: .userInitiated) {
+                (FilePreviewReader.read(path: path), FileRevision.read(path))
+            }.value
+            guard selectedFile == path else { return }
+            filePreviewDocument = fresh.0
+            fileContent = fresh.0.text
+            editorDraft = fresh.0.text
+            loadedFileRevision = fresh.1
+        }
+    }
+
+    func overwriteExternalFile() {
+        _ = flushAutoSave(forceOverwrite: true)
+    }
+
+    private func showAutoSaveNotice() {
+        autoSaveNotice = Copy.t("已自动保存", "Saved", language: language)
+        autoSaveNoticeTask?.cancel()
+        autoSaveNoticeTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_800_000_000)
+            guard !Task.isCancelled else { return }
+            self?.autoSaveNotice = nil
+        }
     }
 
     func closeOpenFile(_ path: String) {
@@ -1223,7 +1303,8 @@ final class WorkbenchModel: ObservableObject {
         }
         openFiles.remove(at: idx)
         if selectedFile == path {
-            isEditingFile = false
+            autoSaveTask?.cancel()
+            externalConflictPath = nil
             editorDraft = ""
             if openFiles.isEmpty {
                 closePreview()
@@ -1247,7 +1328,8 @@ final class WorkbenchModel: ObservableObject {
     func closeAllOpenFiles() {
         guard canLeaveConflict(), canLeaveUnsavedEdits() else { return }
         openFiles.removeAll()
-        isEditingFile = false
+        autoSaveTask?.cancel()
+        externalConflictPath = nil
         editorDraft = ""
         closePreview()
     }
@@ -1262,8 +1344,6 @@ final class WorkbenchModel: ObservableObject {
         do {
             let created = try FileManagementService.createFile(named: name, inDirectory: URL(fileURLWithPath: base))
             openFilePath(created.path)
-            isEditingFile = true
-            editorDraft = ""
             if let project = selectedProject { Task { await refreshProject(project) } }
         } catch {
             errorMessage = error.localizedDescription
@@ -1318,7 +1398,8 @@ final class WorkbenchModel: ObservableObject {
             message: Copy.t("“\(url.lastPathComponent)”将被移到废纸篓，可在废纸篓中恢复。", "‘\(url.lastPathComponent)’ will be moved to the Trash.", language: language)
         ) else { return }
         if selectedFile == path || selectedFile.hasPrefix(path + "/") {
-            isEditingFile = false
+            autoSaveTask?.cancel()
+            externalConflictPath = nil
             editorDraft = ""
         }
         do {
@@ -1355,7 +1436,9 @@ final class WorkbenchModel: ObservableObject {
         guard canLeaveConflict(), canLeaveUnsavedEdits() else { return }
         PreviewTrace.shared?.cancel()
         previewWasClosed = true
-        isEditingFile = false
+        autoSaveTask?.cancel()
+        externalConflictPath = nil
+        loadedFileRevision = nil
         editorDraft = ""
         conflictDocument = nil
         previewTask?.cancel()
@@ -1377,7 +1460,9 @@ final class WorkbenchModel: ObservableObject {
     func openFilePath(_ path: String) {
         if selectedFile != path {
             guard canLeaveConflict(), canLeaveUnsavedEdits() else { return }
-            isEditingFile = false
+            autoSaveTask?.cancel()
+            externalConflictPath = nil
+            loadedFileRevision = nil
             editorDraft = ""
         } else {
             guard canLeaveConflict() else { return }
@@ -1394,13 +1479,15 @@ final class WorkbenchModel: ObservableObject {
         selectedFile = path
         diffContent = ""
         previewTask?.cancel()
-        if !keepContent { fileContent = ""; filePreviewDocument = nil }
+        if !keepContent { fileContent = ""; editorDraft = ""; filePreviewDocument = nil }
         previewTask = Task {
             if let cached = await PreviewCache.shared.value(for: path) {
                 guard !Task.isCancelled, selectedFile == path else { return }
                 PreviewTrace.shared?.didRead(file: path)
                 filePreviewDocument = cached
+                loadedFileRevision = FileRevision.read(path)
                 if fileContent != cached.text { fileContent = cached.text }
+                if !hasUnsavedEdits { editorDraft = cached.text }
                 return
             }
             let preview = await Task.detached(priority: .userInitiated) {
@@ -1412,7 +1499,9 @@ final class WorkbenchModel: ObservableObject {
             guard !Task.isCancelled, selectedFile == path else { return }
             PreviewTrace.shared?.didRead(file: path)
             filePreviewDocument = preview.0
+            loadedFileRevision = preview.1
             if fileContent != preview.0.text { fileContent = preview.0.text }
+            if !hasUnsavedEdits { editorDraft = preview.0.text }
         }
     }
 
@@ -1420,7 +1509,8 @@ final class WorkbenchModel: ObservableObject {
         guard let project = selectedProject else { return }
         if conflictDocument?.file == change.path, conflictDocument?.projectPath == project.path { return }
         guard canLeaveConflict(), canLeaveUnsavedEdits() else { return }
-        isEditingFile = false
+        autoSaveTask?.cancel()
+        externalConflictPath = nil
         editorDraft = ""
         PreviewTrace.shared?.cancel()
         let path = URL(fileURLWithPath: project.path).appendingPathComponent(change.path).path
@@ -2939,7 +3029,7 @@ struct WorkbenchCommands: Commands {
             Button(Copy.t("打开项目…", "Open Project…", language: model.language)) { model.addProject() }.keyboardShortcut("o", modifiers: .command)
             Button(Copy.t("克隆仓库…", "Clone Repository…", language: model.language)) { model.showCloneSheet = true }
             Button(Copy.t("关闭当前文件", "Close File", language: model.language)) { model.closeOpenFile(model.selectedFile) }.keyboardShortcut("w", modifiers: .command).disabled(model.selectedFile.isEmpty)
-            Button(Copy.t("保存文件", "Save File", language: model.language)) { _ = model.saveCurrentFile() }.keyboardShortcut("s", modifiers: .command).disabled(!model.hasUnsavedEdits)
+            Button(Copy.t("保存文件", "Save File", language: model.language)) { _ = model.flushAutoSave() }.keyboardShortcut("s", modifiers: .command).disabled(!model.hasUnsavedEdits)
             Button(Copy.t("关闭当前项目", "Close Project", language: model.language)) { if let id = model.selectedProjectID { model.closeProject(id) } }.keyboardShortcut("w", modifiers: [.command, .shift]).disabled(model.selectedProjectID == nil)
         }
         CommandMenu(Copy.t("工作台", "Workbench", language: model.language)) {

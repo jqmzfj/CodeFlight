@@ -122,7 +122,7 @@ final class NativeFileTreeTests: XCTestCase {
         outline.selectRowIndexes(IndexSet(integer: 2), byExtendingSelection: false)
         XCTAssertEqual(model.selectedFile, root.appendingPathComponent("Sources/file.swift").path)
         let menu = try XCTUnwrap(coordinator.menu(row: 2))
-        XCTAssertEqual(menu.items.filter { !$0.isSeparatorItem }.map(\.title), ["打开文件", "编辑文件", "重命名…", "移到废纸篓…", "在 Finder 中显示", "复制相对路径", "复制完整路径"])
+        XCTAssertEqual(menu.items.filter { !$0.isSeparatorItem }.map(\.title), ["打开文件", "重命名…", "移到废纸篓…", "在 Finder 中显示", "复制相对路径", "复制完整路径"])
         outline.collapseItem(sources)
         XCTAssertNil(sources.children)
         XCTAssertFalse(expanded.contains(sources.file.path))

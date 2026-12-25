@@ -63,23 +63,38 @@ final class FileManagementAndEditorTests: XCTestCase {
         XCTAssertEqual(model.openFiles, [fileA.path, fileB.path])
         XCTAssertEqual(model.selectedFile, fileB.path)
 
-        // Edit and save file B
+        // Edit in place (IDEA-style, no mode switch needed) and auto-save
         model.fileContent = "let b = 2"
+        model.editorDraft = "let b = 2"
         model.filePreviewDocument = FilePreviewDocument(text: "let b = 2", kind: .text)
-        XCTAssertTrue(model.canEditCurrentFile)
-        model.beginEditingCurrentFile()
-        XCTAssertTrue(model.isEditingFile)
+        XCTAssertTrue(model.shouldUseInlineEditor)
         XCTAssertFalse(model.hasUnsavedEdits)
 
-        model.editorDraft = "let b = 42"
+        model.updateEditorDraft("let b = 42", debounceNanoseconds: 50_000_000)
         XCTAssertTrue(model.hasUnsavedEdits)
-        XCTAssertTrue(model.saveCurrentFile())
+        XCTAssertTrue(model.flushAutoSave(forceOverwrite: false, scheduleGitRefresh: false))
         XCTAssertFalse(model.hasUnsavedEdits)
         XCTAssertEqual(model.fileContent, "let b = 42")
         XCTAssertEqual(try String(contentsOf: fileB, encoding: .utf8), "let b = 42")
 
-        model.finishEditingCurrentFile()
-        XCTAssertFalse(model.isEditingFile)
+        // Large / truncated files automatically stay on read-only sparse preview
+        model.filePreviewDocument = FilePreviewDocument(text: "big", kind: .text, truncated: true)
+        XCTAssertFalse(model.shouldUseInlineEditor)
+
+        // Restore normal doc and verify external-edit conflict protection
+        model.filePreviewDocument = FilePreviewDocument(text: "let b = 42", kind: .text)
+        model.updateEditorDraft("let b = 99", debounceNanoseconds: 5_000_000_000)
+        // Simulate an external AI tool modifying fileB on disk before auto-save fires
+        try FileManagementService.writeText("let b = 777 // external AI edit", to: fileB.path)
+        XCTAssertFalse(model.flushAutoSave(forceOverwrite: false, scheduleGitRefresh: false))
+        XCTAssertEqual(model.externalConflictPath, fileB.path)
+        // Disk must NOT be overwritten when conflict is detected
+        XCTAssertEqual(try String(contentsOf: fileB, encoding: .utf8), "let b = 777 // external AI edit")
+
+        // Explicit overwrite succeeds and clears conflict
+        XCTAssertTrue(model.flushAutoSave(forceOverwrite: true, scheduleGitRefresh: false))
+        XCTAssertNil(model.externalConflictPath)
+        XCTAssertEqual(try String(contentsOf: fileB, encoding: .utf8), "let b = 99")
 
         // Close other tabs keeping B
         model.closeOtherOpenFiles(keeping: fileB.path)

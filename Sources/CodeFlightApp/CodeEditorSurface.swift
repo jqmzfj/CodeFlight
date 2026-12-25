@@ -2,17 +2,24 @@ import SwiftUI
 import AppKit
 
 /// Lightweight native macOS code editor backed by AppKit NSTextView.
-/// Keeps editing crisp with monospaced typography, disabled smart quotes/dashes,
-/// 4-space soft tabs, native Undo/Redo, and zero indexing overhead.
+/// Provides IDEA-style edit-in-place with visible-only line number gutter,
+/// non-undo-polluting syntax highlighting, search highlighting/navigation,
+/// 4-space soft tabs, and zero indexing overhead.
 struct CodeEditorSurface: NSViewRepresentable {
+    let file: String
     @Binding var text: String
     let fontSize: CGFloat
     let language: String
+    let search: String
+    var navigation: FileSearchNavigation? = nil
+    let onTextChange: (String) -> Void
     let onSave: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
-    func makeNSView(context: Context) -> NSScrollView {
+    func makeNSView(context: Context) -> CodeEditorContainer {
         let scroll = NSScrollView()
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
@@ -20,6 +27,7 @@ struct CodeEditorSurface: NSViewRepresentable {
         scroll.borderType = .noBorder
         scroll.drawsBackground = true
         scroll.backgroundColor = WorkbenchChrome.editorColor
+        scroll.contentView.postsBoundsChangedNotifications = true
 
         let textView = EditorTextView()
         textView.delegate = context.coordinator
@@ -35,72 +43,383 @@ struct CodeEditorSurface: NSViewRepresentable {
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.isContinuousSpellCheckingEnabled = false
         textView.isGrammarCheckingEnabled = false
-        textView.usesFindBar = true
-        textView.isIncrementalSearchingEnabled = true
+        textView.usesFindBar = false
         textView.drawsBackground = true
         textView.backgroundColor = WorkbenchChrome.editorColor
         textView.textColor = .labelColor
         textView.insertionPointColor = .controlAccentColor
         textView.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        textView.textContainerInset = NSSize(width: 14, height: 12)
+        textView.textContainerInset = NSSize(width: 10, height: 10)
         textView.isHorizontallyResizable = true
         textView.isVerticallyResizable = true
         textView.autoresizingMask = [.width]
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.textContainer?.widthTracksTextView = false
         textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.string = text
-        applyTypingAttributes(to: textView, fontSize: fontSize)
 
         scroll.documentView = textView
-        context.coordinator.textView = textView
 
-        DispatchQueue.main.async { [weak textView] in
-            textView?.window?.makeFirstResponder(textView)
-        }
-        return scroll
+        let gutter = EditorGutterView(textView: textView, scrollView: scroll)
+        let container = CodeEditorContainer(gutter: gutter, scroll: scroll)
+
+        context.coordinator.attach(textView: textView, scrollView: scroll, gutter: gutter)
+        context.coordinator.loadInitialContent(text, fontSize: fontSize, language: language, search: search)
+
+        return container
     }
 
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
+    func updateNSView(_ container: CodeEditorContainer, context: Context) {
         context.coordinator.parent = self
-        guard let textView = scroll.documentView as? EditorTextView else { return }
-        textView.onSave = onSave
-        let targetFont = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        if textView.font != targetFont {
-            textView.font = targetFont
-            applyTypingAttributes(to: textView, fontSize: fontSize)
-        }
-        if !context.coordinator.isEditingFromView && textView.string != text {
-            let selected = textView.selectedRanges
-            textView.string = text
-            textView.selectedRanges = selected
-        }
+        context.coordinator.sync(
+            file: file,
+            text: text,
+            fontSize: fontSize,
+            language: language,
+            search: search,
+            navigation: navigation,
+            colorScheme: colorScheme
+        )
     }
 
-    private func applyTypingAttributes(to textView: NSTextView, fontSize: CGFloat) {
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineHeightMultiple = 1.28
-        textView.defaultParagraphStyle = paragraph
-        textView.typingAttributes = [
-            .font: NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular),
-            .foregroundColor: NSColor.labelColor,
-            .paragraphStyle: paragraph
-        ]
+    static func dismantleNSView(_ nsView: CodeEditorContainer, coordinator: Coordinator) {
+        coordinator.detach()
     }
 
+    @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: CodeEditorSurface
         weak var textView: EditorTextView?
-        var isEditingFromView = false
+        weak var scrollView: NSScrollView?
+        weak var gutter: EditorGutterView?
+
+        private var isUpdatingFromView = false
+        private var currentFile = ""
+        private var currentLanguage = ""
+        private var currentSearch = ""
+        private var currentFontSize: CGFloat = 13
+        private var currentColorScheme: ColorScheme?
+        private var lastNavigationID: UUID?
+        private var highlightTask: Task<Void, Never>?
+        private var boundsObserver: NSObjectProtocol?
+        private var frameObserver: NSObjectProtocol?
 
         init(_ parent: CodeEditorSurface) { self.parent = parent }
 
-        func textDidChange(_ notification: Notification) {
-            guard let tv = notification.object as? NSTextView else { return }
-            isEditingFromView = true
-            parent.text = tv.string
-            isEditingFromView = false
+        func attach(textView: EditorTextView, scrollView: NSScrollView, gutter: EditorGutterView) {
+            self.textView = textView
+            self.scrollView = scrollView
+            self.gutter = gutter
+            boundsObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: scrollView.contentView,
+                queue: .main
+            ) { [weak gutter] _ in
+                Task { @MainActor in gutter?.needsDisplay = true }
+            }
+            frameObserver = NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification,
+                object: scrollView.contentView,
+                queue: .main
+            ) { [weak gutter] _ in
+                Task { @MainActor in gutter?.needsDisplay = true }
+            }
         }
+
+        func detach() {
+            highlightTask?.cancel()
+            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+            if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
+            boundsObserver = nil
+            frameObserver = nil
+        }
+
+        func loadInitialContent(_ text: String, fontSize: CGFloat, language: String, search: String) {
+            guard let textView else { return }
+            currentFile = parent.file
+            currentFontSize = fontSize
+            currentLanguage = language
+            currentSearch = search
+            applyBaseTypingAttributes(to: textView, fontSize: fontSize)
+            textView.string = text
+            textView.undoManager?.removeAllActions()
+            applyHighlighting(to: textView, language: language, search: search, fontSize: fontSize)
+            gutter?.updateWidthIfNeeded()
+            gutter?.needsDisplay = true
+        }
+
+        func sync(file: String, text: String, fontSize: CGFloat, language: String, search: String, navigation: FileSearchNavigation?, colorScheme: ColorScheme) {
+            guard let textView else { return }
+            textView.onSave = parent.onSave
+            textView.backgroundColor = WorkbenchChrome.editorColor
+            scrollView?.backgroundColor = WorkbenchChrome.editorColor
+
+            let fileChanged = currentFile != file
+            let fontChanged = abs(currentFontSize - fontSize) > 0.01
+            let languageChanged = currentLanguage != language
+            let searchChanged = currentSearch != search
+            let schemeChanged = currentColorScheme != colorScheme
+
+            currentFile = file
+            currentFontSize = fontSize
+            currentLanguage = language
+            currentSearch = search
+            currentColorScheme = colorScheme
+
+            if fontChanged || schemeChanged {
+                applyBaseTypingAttributes(to: textView, fontSize: fontSize)
+            }
+
+            if fileChanged {
+                isUpdatingFromView = false
+                textView.string = text
+                textView.undoManager?.removeAllActions()
+                applyHighlighting(to: textView, language: language, search: search, fontSize: fontSize)
+                textView.scrollToBeginningOfDocument(nil)
+                gutter?.updateWidthIfNeeded()
+                gutter?.needsDisplay = true
+            } else if !isUpdatingFromView && textView.string != text {
+                let selected = textView.selectedRanges
+                textView.string = text
+                let length = (text as NSString).length
+                let clamped = selected.map { rangeVal -> NSValue in
+                    let r = rangeVal.rangeValue
+                    let loc = min(r.location, length)
+                    let len = min(r.length, max(0, length - loc))
+                    return NSValue(range: NSRange(location: loc, length: len))
+                }
+                textView.selectedRanges = clamped
+                applyHighlighting(to: textView, language: language, search: search, fontSize: fontSize)
+                gutter?.updateWidthIfNeeded()
+                gutter?.needsDisplay = true
+            } else if fontChanged || languageChanged || searchChanged || schemeChanged {
+                applyHighlighting(to: textView, language: language, search: search, fontSize: fontSize)
+                gutter?.updateWidthIfNeeded()
+                gutter?.needsDisplay = true
+            }
+
+            if let navigation, navigation.file == file, navigation.id != lastNavigationID {
+                lastNavigationID = navigation.id
+                navigateSearch(in: textView, query: search, direction: navigation.direction)
+            }
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let tv = notification.object as? EditorTextView else { return }
+            let updated = tv.string
+            isUpdatingFromView = true
+            parent.text = updated
+            parent.onTextChange(updated)
+            isUpdatingFromView = false
+
+            gutter?.updateWidthIfNeeded()
+            gutter?.needsDisplay = true
+
+            highlightTask?.cancel()
+            let lang = currentLanguage
+            let q = currentSearch
+            let size = currentFontSize
+            highlightTask = Task { @MainActor [weak self, weak tv] in
+                try? await Task.sleep(nanoseconds: 90_000_000)
+                guard !Task.isCancelled, let self, let tv else { return }
+                self.applyHighlighting(to: tv, language: lang, search: q, fontSize: size)
+            }
+        }
+
+        private func applyBaseTypingAttributes(to textView: NSTextView, fontSize: CGFloat) {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineHeightMultiple = 1.28
+            let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+            textView.font = font
+            textView.defaultParagraphStyle = paragraph
+            textView.typingAttributes = [
+                .font: font,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph
+            ]
+        }
+
+        /// Applies syntax and search color attributes without mutating characters,
+        /// so the native Undo/Redo stack remains completely intact.
+        private func applyHighlighting(to textView: NSTextView, language: String, search: String, fontSize: CGFloat) {
+            guard let storage = textView.textStorage else { return }
+            let fullString = storage.string
+            let nsString = fullString as NSString
+            let fullLength = nsString.length
+            guard fullLength > 0 else { return }
+
+            let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineHeightMultiple = 1.28
+
+            let syntaxIndex = CodeSyntaxIndex.prepare(fullString, language: language)
+            let trimmedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            storage.beginEditing()
+            let fullRange = NSRange(location: 0, length: fullLength)
+            storage.addAttributes([
+                .font: font,
+                .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: paragraph
+            ], range: fullRange)
+            storage.removeAttribute(.backgroundColor, range: fullRange)
+
+            var cursor = 0
+            while cursor < fullLength {
+                let lineRange = nsString.lineRange(for: NSRange(location: cursor, length: 0))
+                let lineText = nsString.substring(with: lineRange)
+                let tokens = syntaxIndex.tokens(in: lineRange)
+                let styled = SyntaxHighlighter.attributed(lineText, language: language, search: trimmedSearch, protectedTokens: tokens)
+                styled.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: styled.length)) { value, range, _ in
+                    if let color = value as? NSColor, color != NSColor.labelColor {
+                        storage.addAttribute(.foregroundColor, value: color, range: NSRange(location: lineRange.location + range.location, length: range.length))
+                    }
+                }
+                if !trimmedSearch.isEmpty {
+                    styled.enumerateAttribute(.backgroundColor, in: NSRange(location: 0, length: styled.length)) { value, range, _ in
+                        if let bg = value as? NSColor {
+                            storage.addAttribute(.backgroundColor, value: bg, range: NSRange(location: lineRange.location + range.location, length: range.length))
+                        }
+                    }
+                }
+                cursor = NSMaxRange(lineRange)
+            }
+            storage.endEditing()
+        }
+
+        private func navigateSearch(in textView: NSTextView, query: String, direction: FileSearchNavigation.Direction) {
+            let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let source = textView.string as NSString
+            guard source.length > 0 else { return }
+            let current = textView.selectedRange()
+            let found: NSRange
+            switch direction {
+            case .next:
+                let start = min(NSMaxRange(current), source.length)
+                let forward = source.range(of: trimmed, options: [.caseInsensitive], range: NSRange(location: start, length: source.length - start))
+                found = forward.location != NSNotFound
+                    ? forward
+                    : source.range(of: trimmed, options: [.caseInsensitive], range: NSRange(location: 0, length: source.length))
+            case .previous:
+                let end = min(current.location, source.length)
+                let backward = source.range(of: trimmed, options: [.caseInsensitive, .backwards], range: NSRange(location: 0, length: end))
+                found = backward.location != NSNotFound
+                    ? backward
+                    : source.range(of: trimmed, options: [.caseInsensitive, .backwards], range: NSRange(location: 0, length: source.length))
+            }
+            guard found.location != NSNotFound else { return }
+            textView.setSelectedRange(found)
+            textView.scrollRangeToVisible(found)
+            textView.showFindIndicator(for: found)
+        }
+    }
+}
+
+final class CodeEditorContainer: NSView {
+    let gutter: EditorGutterView
+    let scroll: NSScrollView
+
+    init(gutter: EditorGutterView, scroll: NSScrollView) {
+        self.gutter = gutter
+        self.scroll = scroll
+        super.init(frame: .zero)
+        addSubview(gutter)
+        addSubview(scroll)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func layout() {
+        super.layout()
+        let gutterWidth = gutter.preferredWidth
+        gutter.frame = NSRect(x: 0, y: 0, width: gutterWidth, height: bounds.height)
+        scroll.frame = NSRect(x: gutterWidth, y: 0, width: max(0, bounds.width - gutterWidth), height: bounds.height)
+    }
+}
+
+final class EditorGutterView: NSView {
+    private weak var textView: NSTextView?
+    private weak var scrollView: NSScrollView?
+    private(set) var preferredWidth: CGFloat = 46
+
+    init(textView: NSTextView, scrollView: NSScrollView) {
+        self.textView = textView
+        self.scrollView = scrollView
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var isFlipped: Bool { true }
+
+    func updateWidthIfNeeded() {
+        guard let text = textView?.string else { return }
+        let lineCount = max(1, text.utf8.filter { $0 == 10 }.count + 1)
+        let digits = max(3, String(lineCount).count)
+        let newWidth = CGFloat(digits) * 7.5 + 22
+        if abs(newWidth - preferredWidth) > 1 {
+            preferredWidth = newWidth
+            superview?.needsLayout = true
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        WorkbenchChrome.editorColor.setFill()
+        bounds.fill()
+
+        NSColor.separatorColor.withAlphaComponent(0.32).setFill()
+        NSRect(x: bounds.width - 0.5, y: 0, width: 0.5, height: bounds.height).fill()
+
+        guard let textView, let layoutManager = textView.layoutManager, let container = textView.textContainer, let scrollView else { return }
+        let visibleRect = scrollView.contentView.bounds
+        let textInset = textView.textContainerInset
+        let glyphRange = layoutManager.glyphRange(forBoundingRect: NSRect(
+            x: 0,
+            y: max(0, visibleRect.minY - textInset.height),
+            width: container.containerSize.width,
+            height: visibleRect.height + textInset.height * 2
+        ), in: container)
+        let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+        let nsString = textView.string as NSString
+
+        let fontSize = max(10, (textView.font?.pointSize ?? 13) - 2)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular),
+            .foregroundColor: NSColor.tertiaryLabelColor
+        ]
+
+        // Count lines before the visible range once
+        var lineNumber = 1
+        var scan = 0
+        while scan < charRange.location {
+            let nl = nsString.range(of: "\n", options: [], range: NSRange(location: scan, length: charRange.location - scan))
+            if nl.location == NSNotFound { break }
+            lineNumber += 1
+            scan = NSMaxRange(nl)
+        }
+
+        var index = charRange.location
+        if nsString.length == 0 {
+            drawLineNumber(1, y: textInset.height - visibleRect.minY, attrs: attrs)
+            return
+        }
+        while index < NSMaxRange(charRange) {
+            let lineRange = nsString.lineRange(for: NSRange(location: index, length: 0))
+            let lineGlyphRange = layoutManager.glyphRange(forCharacterRange: NSRange(location: lineRange.location, length: max(1, min(1, lineRange.length))), actualCharacterRange: nil)
+            if lineGlyphRange.location < layoutManager.numberOfGlyphs {
+                let lineRect = layoutManager.lineFragmentRect(forGlyphAt: lineGlyphRange.location, effectiveRange: nil)
+                let y = lineRect.minY + textInset.height - visibleRect.minY + max(0, (lineRect.height - fontSize - 3) * 0.5)
+                drawLineNumber(lineNumber, y: y, attrs: attrs)
+            }
+            lineNumber += 1
+            index = NSMaxRange(lineRange)
+        }
+    }
+
+    private func drawLineNumber(_ number: Int, y: CGFloat, attrs: [NSAttributedString.Key: Any]) {
+        let label = "\(number)" as NSString
+        let size = label.size(withAttributes: attrs)
+        label.draw(at: NSPoint(x: bounds.width - size.width - 10, y: y), withAttributes: attrs)
     }
 }
 
