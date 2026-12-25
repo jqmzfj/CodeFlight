@@ -384,36 +384,60 @@ struct WorkbenchView: View {
     }
 
     private var projectTabs: some View {
-        HStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 4) {
-                        ForEach(model.projects) { project in
-                            ProjectTab(project: project, active: model.selectedProjectID == project.id, language: model.language, onSelect: { model.selectProject(project) }, onClose: { model.closeProject(project.id) }, onReveal: {
-                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.path)])
-                            })
+        HStack(spacing: 4) {
+            GeometryReader { geometry in
+                let count = max(1, model.projects.count)
+                let spacing: CGFloat = 4
+                let horizontalPadding: CGFloat = 6
+                let usable = max(0, geometry.size.width - horizontalPadding * 2)
+                let equalWidth = (usable - CGFloat(count - 1) * spacing) / CGFloat(count)
+                let tabWidth = max(136, equalWidth)
+
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: spacing) {
+                            ForEach(Array(model.projects.enumerated()), id: \.element.id) { index, project in
+                                let isActive = model.selectedProjectID == project.id
+                                let nextIsActive = index + 1 < model.projects.count && model.selectedProjectID == model.projects[index + 1].id
+                                let showTrailingDivider = index + 1 < model.projects.count && !isActive && !nextIsActive
+                                ProjectTab(
+                                    project: project,
+                                    active: isActive,
+                                    showTrailingDivider: showTrailingDivider,
+                                    language: model.language,
+                                    onSelect: { model.selectProject(project) },
+                                    onClose: { model.closeProject(project.id) },
+                                    onReveal: {
+                                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.path)])
+                                    }
+                                )
+                                .frame(width: tabWidth)
                                 .id(project.id)
+                            }
                         }
-                        Button { model.addProject() } label: {
-                            Image(systemName: "plus")
-                                .font(.system(size: 11, weight: .semibold))
-                        }
-                        .buttonStyle(WorkbenchIconButtonStyle(size: 26, cornerRadius: 6))
-                        .accessibilityLabel(Copy.t("添加项目", "Add project", language: model.language))
-                        .help(Copy.t("添加项目", "Add project", language: model.language))
-                        .contextMenu {
-                            Button(Copy.t("打开本地项目…", "Open local project…", language: model.language)) { model.addProject() }
-                            Button(Copy.t("克隆仓库…", "Clone repository…", language: model.language)) { model.showCloneSheet = true }
-                        }
+                        .padding(.horizontal, horizontalPadding)
+                        .frame(minWidth: geometry.size.width, alignment: .leading)
                     }
-                    .padding(.horizontal, 8)
-                }
-                .onAppear { if let id = model.selectedProjectID { proxy.scrollTo(id, anchor: .center) } }
-                .onChange(of: model.selectedProjectID) { id in
-                    if let id { proxy.scrollTo(id, anchor: .center) }
+                    .onAppear { if let id = model.selectedProjectID { proxy.scrollTo(id, anchor: .center) } }
+                    .onChange(of: model.selectedProjectID) { id in
+                        if let id { proxy.scrollTo(id, anchor: .center) }
+                    }
                 }
             }
-            Spacer(minLength: 0)
+            .frame(height: 28)
+
+            Button { model.addProject() } label: {
+                Image(systemName: "plus")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .buttonStyle(WorkbenchIconButtonStyle(size: 26, cornerRadius: 6))
+            .padding(.trailing, 8)
+            .accessibilityLabel(Copy.t("添加项目", "Add project", language: model.language))
+            .help(Copy.t("添加项目", "Add project", language: model.language))
+            .contextMenu {
+                Button(Copy.t("打开本地项目…", "Open local project…", language: model.language)) { model.addProject() }
+                Button(Copy.t("克隆仓库…", "Clone repository…", language: model.language)) { model.showCloneSheet = true }
+            }
         }
         .frame(height: 34)
         .background(WorkbenchChrome.bar)
@@ -969,6 +993,7 @@ struct WorkbenchView: View {
 struct ProjectTab: View {
     let project: Project
     let active: Bool
+    var showTrailingDivider: Bool = false
     let language: AppLanguage
     let onSelect: () -> Void
     let onClose: () -> Void
@@ -976,21 +1001,20 @@ struct ProjectTab: View {
     @State private var hovering = false
 
     var body: some View {
-        HStack(spacing: 0) {
+        ZStack {
             Button(action: onSelect) {
                 HStack(spacing: 6) {
                     Image(systemName: project.isRunning ? "circle.fill" : "folder")
                         .font(.system(size: 11))
-                        .foregroundStyle(project.isRunning ? .green : .secondary)
+                        .foregroundStyle(project.isRunning ? .green : (active ? Color.accentColor : Color.secondary))
                     Text(project.name)
                         .font(.system(size: 11, weight: active ? .medium : .regular))
+                        .foregroundStyle(active ? .primary : .secondary)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                .padding(.leading, 10)
-                .padding(.trailing, 6)
-                .frame(minWidth: 100, idealWidth: 140, maxWidth: 200, alignment: .leading)
-                .frame(height: 32)
+                .padding(.horizontal, 26)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -999,24 +1023,34 @@ struct ProjectTab: View {
             .accessibilityValue(active ? Copy.t("当前项目", "Selected project", language: language) : Copy.t("项目标签", "Project tab", language: language))
             .accessibilityHint(Copy.t("切换到此项目", "Switch to this project", language: language))
 
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 8.5, weight: .medium))
+            HStack {
+                Spacer(minLength: 0)
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 8.5, weight: .medium))
+                }
+                .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
+                .opacity(hovering || active ? 1 : 0)
+                .help(Copy.t("关闭项目", "Close project", language: language))
+                .accessibilityLabel(Copy.t("关闭项目 ", "Close project ", language: language) + project.name)
+                .padding(.trailing, 5)
             }
-            .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
-            .opacity(hovering || active ? 1 : 0)
-            .help(Copy.t("关闭项目", "Close project", language: language))
-            .accessibilityLabel(Copy.t("关闭项目 ", "Close project ", language: language) + project.name)
-
-            Spacer().frame(width: 4)
         }
-        .fixedSize(horizontal: true, vertical: false)
+        .frame(height: 28)
         .background(active ? WorkbenchChrome.activeTabSurface : (hovering ? Color.primary.opacity(0.05) : .clear),
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         .overlay {
             if active {
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if showTrailingDivider && !hovering {
+                Rectangle()
+                    .fill(WorkbenchChrome.quietSeparator)
+                    .frame(width: 1, height: 14)
+                    .offset(x: 2)
             }
         }
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
