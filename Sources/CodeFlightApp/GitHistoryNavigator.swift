@@ -237,127 +237,51 @@ struct GitHistoryNavigator: View {
         return !model.isGitBusy
     }
 
+    private enum BranchRailItem: Int, CaseIterable, Identifiable {
+        case collapse, newBranch, checkout, delete, compare, filterLog, navigateHead, favorite, selectCurrent, viewOptions, groupByDirectory, expandAll, collapseAll
+        var id: Int { rawValue }
+    }
+
     private var verticalRail: some View {
-        VStack(spacing: 2) {
-            // 1. 折叠分支面板 <
-            railButton(icon: "chevron.left", helpText: text("收起分支面板", "Collapse branches panel")) {
-                onCollapse?()
-            }
+        GeometryReader { geometry in
+            let slotHeight: CGFloat = 24
+            let usableHeight = max(0, geometry.size.height - 8)
+            let allItems = BranchRailItem.allCases
+            let totalCapacity = Int(usableHeight / slotHeight)
+            let needsOverflow = totalCapacity < allItems.count
+            let visibleCount = needsOverflow ? max(0, totalCapacity - 1) : allItems.count
+            let visibleItems = Array(allItems.prefix(visibleCount))
+            let overflowItems = Array(allItems.dropFirst(visibleCount))
 
-            // 2. 新建分支 +
-            railButton(icon: "plus", helpText: text("新建分支…", "New branch…")) {
-                newBranch()
-            }
-            .disabled(model.isGitBusy)
-
-            // 3. 检出分支 ↙
-            railButton(icon: "arrow.down.left", helpText: text("检出选中分支", "Checkout selected branch")) {
-                handleCheckoutSelected()
-            }
-            .disabled(model.isGitBusy || selectedBranchName == nil || selectedBranchName == model.gitBranch)
-
-            // 4. 删除分支 🗑
-            railButton(icon: "trash", helpText: text("删除选中分支…", "Delete selected branch…")) {
-                if let name = selectedBranchName {
-                    branchToDelete = name
+            VStack(spacing: 2) {
+                ForEach(visibleItems) { item in
+                    railItemView(item)
+                }
+                Spacer(minLength: 0)
+                if !overflowItems.isEmpty {
+                    Menu {
+                        ForEach(overflowItems) { item in
+                            overflowMenuItem(item)
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 22, height: 22)
+                            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help(text("更多操作", "More actions"))
+                    .accessibilityLabel(text("更多操作", "More actions"))
                 }
             }
-            .disabled(!canDeleteSelected)
-
-            // 5. 与当前分支比较 ⇄
-            railButton(icon: "arrow.left.arrow.right", helpText: text("与当前分支比较…", "Compare with current branch…")) {
-                if let ref = selectedReference {
-                    compare(ref)
-                }
-            }
-            .disabled(selectedReference == nil)
-
-            // 6. 在日志中按此分支筛选 🔍
-            railButton(icon: "magnifyingglass", helpText: text("在日志中按此分支筛选", "Filter log by selected branch")) {
-                handleFilterLogBySelected()
-            }
-            .disabled(selectedReference == nil)
-
-            // 7. 在日志中导航到所选分支的 HEAD ⌞↙
-            Button {
-                if let ref = selectedReference {
-                    onNavigateToBranchHead?(ref)
-                }
-            } label: {
-                NavigateToHeadIcon(color: selectedReference == nil ? .secondary.opacity(0.35) : .secondary)
-                    .frame(width: 24, height: 22)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(selectedReference == nil)
-            .help(text("在日志中导航到所选分支的 HEAD", "Navigate Log to Selected Branch Head"))
-
-            // 8. 收藏分支 ⭐
-            railButton(
-                icon: isSelectedFavorite ? "star.fill" : "star",
-                iconColor: isSelectedFavorite ? .yellow : .secondary,
-                helpText: text("收藏 / 取消收藏分支", "Favorite / unfavorite branch")
-            ) {
-                if let name = selectedBranchName {
-                    toggleFavorite(name)
-                } else {
-                    showOnlyFavorites.toggle()
-                }
-            }
-
-            // 9. 定位到当前检出的分支 ⌖
-            railButton(icon: "scope", helpText: text("定位到当前分支", "Select currently checked out branch")) {
-                handleSelectCurrentBranch()
-            }
-            .disabled(model.gitBranch.isEmpty)
-
-            // 10. 分支视图设置 ⚙▾
-            Menu {
-                Toggle(text("按目录分组", "Group by directory"), isOn: $groupByDirectory)
-                Toggle(text("仅显示收藏分支", "Show only favorites"), isOn: $showOnlyFavorites)
-                Toggle(text("展开本地分支", "Expand local branches"), isOn: $localExpanded)
-                Toggle(text("展开远程分支", "Expand remote branches"), isOn: $remoteExpanded)
-                Toggle(text("展开标签", "Expand tags"), isOn: $tagsExpanded)
-                Divider()
-                Button(text("全部展开", "Expand all")) { expandAll() }
-                Button(text("全部折叠", "Collapse all")) { collapseAll() }
-            } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 24, height: 22)
-            }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help(text("分支选项", "Branch view options"))
-
-            Spacer()
-
-            Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1).padding(.horizontal, 4)
-
-            // 11. 独立目录分组 📁
-            railButton(
-                icon: "folder",
-                iconColor: groupByDirectory ? Color.accentColor : .secondary,
-                helpText: groupByDirectory ? text("切换为扁平列表", "Switch to flat list") : text("按目录分组", "Group by directory")
-            ) {
-                groupByDirectory.toggle()
-            }
-
-            // 12. 全部展开 ↕
-            railButton(icon: "arrow.up.and.down", helpText: text("全部展开", "Expand all")) {
-                expandAll()
-            }
-
-            // 13. 全部收起 ><
-            railButton(icon: "arrow.down.and.line.horizontal.and.arrow.up", helpText: text("全部折叠", "Collapse all")) {
-                collapseAll()
-            }
+            .padding(.vertical, 4)
+            .frame(width: 28, height: geometry.size.height, alignment: .top)
         }
-        .padding(.vertical, 4)
-        .frame(width: 26)
-        .background(WorkbenchChrome.bar)
+        .frame(width: 28)
+        .background(WorkbenchChrome.panel)
         .alert(isPresented: Binding(get: { branchToDelete != nil }, set: { if !$0 { branchToDelete = nil } })) {
             let target = branchToDelete ?? ""
             return Alert(
@@ -374,15 +298,158 @@ struct GitHistoryNavigator: View {
         }
     }
 
-    private func railButton(icon: String, iconColor: Color = .secondary, helpText: String, action: @escaping () -> Void) -> some View {
+    @ViewBuilder
+    private func railItemView(_ item: BranchRailItem) -> some View {
+        switch item {
+        case .collapse:
+            railButton(icon: "chevron.left", helpText: text("收起分支面板", "Collapse branches panel")) {
+                onCollapse?()
+            }
+        case .newBranch:
+            railButton(icon: "plus", helpText: text("新建分支…", "New branch…")) {
+                newBranch()
+            }
+            .disabled(model.isGitBusy)
+        case .checkout:
+            railButton(icon: "arrow.down.left", helpText: text("检出选中分支", "Checkout selected branch")) {
+                handleCheckoutSelected()
+            }
+            .disabled(model.isGitBusy || selectedBranchName == nil || selectedBranchName == model.gitBranch)
+        case .delete:
+            railButton(icon: "trash", helpText: text("删除选中分支…", "Delete selected branch…")) {
+                if let name = selectedBranchName { branchToDelete = name }
+            }
+            .disabled(!canDeleteSelected)
+        case .compare:
+            railButton(icon: "arrow.left.arrow.right", helpText: text("与当前分支比较…", "Compare with current branch…")) {
+                if let ref = selectedReference { compare(ref) }
+            }
+            .disabled(selectedReference == nil)
+        case .filterLog:
+            railButton(icon: "magnifyingglass", helpText: text("在日志中按此分支筛选", "Filter log by selected branch")) {
+                handleFilterLogBySelected()
+            }
+            .disabled(selectedReference == nil)
+        case .navigateHead:
+            Button {
+                if let ref = selectedReference { onNavigateToBranchHead?(ref) }
+            } label: {
+                NavigateToHeadIcon(color: selectedReference == nil ? .secondary.opacity(0.35) : .secondary)
+            }
+            .buttonStyle(WorkbenchIconButtonStyle(size: 22, cornerRadius: 5))
+            .disabled(selectedReference == nil)
+            .help(text("在日志中导航到所选分支的 HEAD", "Navigate Log to Selected Branch Head"))
+        case .favorite:
+            railButton(
+                icon: isSelectedFavorite ? "star.fill" : "star",
+                iconColor: isSelectedFavorite ? .yellow : nil,
+                helpText: text("收藏 / 取消收藏分支", "Favorite / unfavorite branch")
+            ) {
+                if let name = selectedBranchName { toggleFavorite(name) }
+                else { showOnlyFavorites.toggle() }
+            }
+        case .selectCurrent:
+            railButton(icon: "scope", helpText: text("定位到当前分支", "Select currently checked out branch")) {
+                handleSelectCurrentBranch()
+            }
+            .disabled(model.gitBranch.isEmpty)
+        case .viewOptions:
+            Menu {
+                Toggle(text("按目录分组", "Group by directory"), isOn: $groupByDirectory)
+                Toggle(text("仅显示收藏分支", "Show only favorites"), isOn: $showOnlyFavorites)
+                Toggle(text("展开本地分支", "Expand local branches"), isOn: $localExpanded)
+                Toggle(text("展开远程分支", "Expand remote branches"), isOn: $remoteExpanded)
+                Toggle(text("展开标签", "Expand tags"), isOn: $tagsExpanded)
+                Divider()
+                Button(text("全部展开", "Expand all")) { expandAll() }
+                Button(text("全部折叠", "Collapse all")) { collapseAll() }
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(text("分支选项", "Branch view options"))
+        case .groupByDirectory:
+            railButton(
+                icon: "folder",
+                iconColor: groupByDirectory ? Color.accentColor : nil,
+                helpText: groupByDirectory ? text("切换为扁平列表", "Switch to flat list") : text("按目录分组", "Group by directory")
+            ) {
+                groupByDirectory.toggle()
+            }
+        case .expandAll:
+            railButton(icon: "arrow.up.and.down", helpText: text("全部展开", "Expand all")) {
+                expandAll()
+            }
+        case .collapseAll:
+            railButton(icon: "arrow.down.and.line.horizontal.and.arrow.up", helpText: text("全部折叠", "Collapse all")) {
+                collapseAll()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func overflowMenuItem(_ item: BranchRailItem) -> some View {
+        switch item {
+        case .collapse:
+            Button { onCollapse?() } label: { Label(text("收起分支面板", "Collapse branches panel"), systemImage: "chevron.left") }
+        case .newBranch:
+            Button { newBranch() } label: { Label(text("新建分支…", "New branch…"), systemImage: "plus") }
+                .disabled(model.isGitBusy)
+        case .checkout:
+            Button { handleCheckoutSelected() } label: { Label(text("检出选中分支", "Checkout selected branch"), systemImage: "arrow.down.left") }
+                .disabled(model.isGitBusy || selectedBranchName == nil || selectedBranchName == model.gitBranch)
+        case .delete:
+            Button(role: .destructive) {
+                if let name = selectedBranchName { branchToDelete = name }
+            } label: { Label(text("删除选中分支…", "Delete selected branch…"), systemImage: "trash") }
+                .disabled(!canDeleteSelected)
+        case .compare:
+            Button { if let ref = selectedReference { compare(ref) } } label: { Label(text("与当前分支比较…", "Compare with current branch…"), systemImage: "arrow.left.arrow.right") }
+                .disabled(selectedReference == nil)
+        case .filterLog:
+            Button { handleFilterLogBySelected() } label: { Label(text("在日志中按此分支筛选", "Filter log by selected branch"), systemImage: "magnifyingglass") }
+                .disabled(selectedReference == nil)
+        case .navigateHead:
+            Button { if let ref = selectedReference { onNavigateToBranchHead?(ref) } } label: { Label(text("定位到分支 HEAD", "Navigate to branch HEAD"), systemImage: "arrow.down.left.square") }
+                .disabled(selectedReference == nil)
+        case .favorite:
+            Button {
+                if let name = selectedBranchName { toggleFavorite(name) }
+                else { showOnlyFavorites.toggle() }
+            } label: { Label(isSelectedFavorite ? text("取消收藏分支", "Unfavorite branch") : text("收藏分支", "Favorite branch"), systemImage: isSelectedFavorite ? "star.fill" : "star") }
+        case .selectCurrent:
+            Button { handleSelectCurrentBranch() } label: { Label(text("定位到当前分支", "Select current branch"), systemImage: "scope") }
+                .disabled(model.gitBranch.isEmpty)
+        case .viewOptions:
+            Menu {
+                Toggle(text("按目录分组", "Group by directory"), isOn: $groupByDirectory)
+                Toggle(text("仅显示收藏分支", "Show only favorites"), isOn: $showOnlyFavorites)
+                Toggle(text("展开本地分支", "Expand local branches"), isOn: $localExpanded)
+                Toggle(text("展开远程分支", "Expand remote branches"), isOn: $remoteExpanded)
+                Toggle(text("展开标签", "Expand tags"), isOn: $tagsExpanded)
+            } label: {
+                Label(text("分支视图选项", "Branch view options"), systemImage: "gearshape")
+            }
+        case .groupByDirectory:
+            Toggle(text("按目录分组", "Group by directory"), isOn: $groupByDirectory)
+        case .expandAll:
+            Button { expandAll() } label: { Label(text("全部展开", "Expand all"), systemImage: "arrow.up.and.down") }
+        case .collapseAll:
+            Button { collapseAll() } label: { Label(text("全部折叠", "Collapse all"), systemImage: "arrow.down.and.line.horizontal.and.arrow.up") }
+        }
+    }
+
+    private func railButton(icon: String, iconColor: Color? = nil, helpText: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 11))
-                .foregroundStyle(iconColor)
-                .frame(width: 24, height: 22)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WorkbenchIconButtonStyle(size: 22, cornerRadius: 5, tint: iconColor))
         .help(helpText)
     }
 

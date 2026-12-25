@@ -440,8 +440,7 @@ struct WorkbenchView: View {
             }
             Spacer().frame(height: 12)
             Button { model.showSettings = true } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 13.5, weight: .medium))
+                WorkbenchRailIcon(kind: .settings)
             }
             .buttonStyle(RailButtonStyle(active: model.showSettings))
             .accessibilityLabel(Copy.t("设置", "Settings", language: model.language)).help(Copy.t("设置", "Settings", language: model.language))
@@ -1073,20 +1072,14 @@ struct RailButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .frame(width: 32, height: 32)
+            .frame(width: 30, height: 30)
             .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(hovering ? 0.9 : 0.6))
-            .background(active ? Color.accentColor.opacity(0.12) : hovering ? Color.primary.opacity(0.065) : .clear,
+            .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(hovering ? 0.88 : 0.58))
+            .background(active ? Color.accentColor.opacity(0.14) : hovering ? Color.primary.opacity(0.06) : .clear,
                         in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .overlay {
-                if active {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.24), lineWidth: 0.5)
-                }
-            }
-            .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.35)
+            .opacity(isEnabled ? (configuration.isPressed ? 0.65 : 1) : 0.32)
             .onHover { hovering = $0 }
-            .animation(.easeOut(duration: 0.14), value: hovering)
-            .animation(.easeOut(duration: 0.14), value: active)
+            .animation(.easeOut(duration: 0.12), value: hovering)
+            .animation(.easeOut(duration: 0.12), value: active)
     }
 }
