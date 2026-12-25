@@ -27,7 +27,7 @@ final class SplitSizingTests: XCTestCase {
         let preferred: CGFloat = 700
         let small = SplitSizing.bounds(extent: 900, minimum: 180, otherMinimum: 360)
         let fitted = SplitSizing.fitted(preferred, to: small)
-        XCTAssertEqual(fitted, 535)
+        XCTAssertEqual(fitted, 900 - SplitSizing.divider - 360)
         XCTAssertEqual(900 - SplitSizing.divider - fitted, 360)
         let enlarged = SplitSizing.bounds(extent: 1600, minimum: 180, otherMinimum: 360)
         XCTAssertEqual(SplitSizing.fitted(preferred, to: enlarged), preferred)
@@ -38,7 +38,7 @@ final class SplitSizingTests: XCTestCase {
         XCTAssertEqual(SplitSizing.fitted(-200, to: bounds), 160)
         XCTAssertEqual(SplitSizing.fitted(.infinity, to: bounds), 160)
         XCTAssertEqual(SplitSizing.fitted(.nan, to: bounds), 160)
-        XCTAssertEqual(SplitSizing.fitted(10000, to: bounds), 535)
+        XCTAssertEqual(SplitSizing.fitted(10000, to: bounds), 720 - SplitSizing.divider - 180)
         let undersized = SplitSizing.bounds(extent: 100, minimum: 160, otherMinimum: 180)
         XCTAssertEqual(undersized.lowerBound, 160)
         XCTAssertEqual(undersized.upperBound, 160)

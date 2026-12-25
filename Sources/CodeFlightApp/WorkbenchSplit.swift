@@ -13,9 +13,8 @@ enum WorkbenchLayout {
 
 
 enum SplitSizing {
-    // Keep the existing sizing contract; floating pane padding supplies the
-    // visual gap while the divider itself stays an invisible drag target.
-    static let divider: CGFloat = 5
+    // 3pt interactive drag target centered on a crisp 1px Xcode hairline divider.
+    static let divider: CGFloat = 3
 
     static func bounds(extent: CGFloat, minimum: CGFloat, otherMinimum: CGFloat) -> ClosedRange<CGFloat> {
         minimum...max(minimum, extent - divider - otherMinimum)

@@ -2899,13 +2899,15 @@ final class SplitDividerView: NSView {
         addCursorRect(bounds, cursor: axis == .vertical ? .resizeLeftRight : .resizeUpDown)
     }
     override func draw(_ dirtyRect: NSRect) {
+        let line = axis == .vertical
+            ? NSRect(x: bounds.midX - 0.5, y: 0, width: 1, height: bounds.height)
+            : NSRect(x: 0, y: bounds.midY - 0.5, width: bounds.width, height: 1)
         if hovering {
-            let line = axis == .vertical
-                ? NSRect(x: bounds.midX - 0.5, y: 0, width: 1, height: bounds.height)
-                : NSRect(x: 0, y: bounds.midY - 0.5, width: bounds.width, height: 1)
-            NSColor.labelColor.withAlphaComponent(0.12).setFill()
-            line.fill()
+            NSColor.controlAccentColor.withAlphaComponent(0.42).setFill()
+        } else {
+            NSColor.separatorColor.withAlphaComponent(0.35).setFill()
         }
+        line.fill()
     }
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)

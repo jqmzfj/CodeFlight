@@ -13,31 +13,28 @@ enum WorkbenchChipMetrics {
     }
 }
 
-/// Shared semantic surfaces; keep editor contrast separate from window chrome.
+/// Shared semantic surfaces modeled after Xcode's native macOS light & dark palette.
 enum WorkbenchChrome {
-    static let editorColor = dynamicColor("editor", light: (1, 1, 1), dark: (0.105, 0.109, 0.118))
+    static let editorColor = dynamicColor("editor", light: (1.000, 1.000, 1.000), dark: (0.122, 0.122, 0.141))
     static let editor = Color(nsColor: editorColor)
-    static let canvasColor = dynamicColor("canvas", light: (0.926, 0.932, 0.943), dark: (0.082, 0.086, 0.096))
+    static let canvasColor = dynamicColor("canvas", light: (0.925, 0.925, 0.937), dark: (0.106, 0.106, 0.122))
     static let canvas = Color(nsColor: canvasColor)
     static let bar = canvas
-    // Clean tonal hierarchy:
-    // Light: editor (#FFFFFF) > panel (#F9FAFB) > raised header (#F1F3F5) > outer canvas (#ECEEF0)
-    // Dark:  raised (#2E3033) > panel (#252629) > editor (#1B1C1E) > outer canvas (#151618)
-    static let panel = Color(nsColor: dynamicColor("panel", light: (0.965, 0.968, 0.974), dark: (0.145, 0.150, 0.162)))
-    static let raised = Color(nsColor: dynamicColor("raised", light: (0.946, 0.951, 0.960), dark: (0.180, 0.185, 0.198)))
-    static let activeTabSurface = Color(nsColor: dynamicColor("activeTab", light: (1.000, 1.000, 1.000), dark: (0.195, 0.205, 0.225)))
-    static let separator = Color.primary.opacity(0.13)
-    static let quietSeparator = Color(nsColor: dynamicAlpha("quietSeparator", light: (0, 0, 0, 0.09), dark: (1, 1, 1, 0.08)))
-    static let subtleDivider = Color(nsColor: dynamicAlpha("subtleDivider", light: (0, 0, 0, 0.08), dark: (1, 1, 1, 0.07)))
-    // Tone and canvas gaps establish the pane hierarchy. A crisp single rim
-    // finishes rounded edges cleanly in both Light and Dark appearances.
-    static let paneBorder = Color(nsColor: dynamicAlpha("paneBorder", light: (0, 0, 0, 0.11), dark: (1, 1, 1, 0.10)))
-    // Two pane insets plus the 5pt resize target make a compact 7pt gutter.
-    static let paneInset: CGFloat = 1
-    static let paneCornerRadius: CGFloat = 7
-    static let selectedSurface = Color.accentColor.opacity(0.13)
-    static let selectedBorder = Color(nsColor: .controlAccentColor).opacity(0.30)
-    static let rowHeight: CGFloat = 30
+    // Xcode tonal hierarchy:
+    // Light: editor (#FFFFFF) > sidebar/panel (#F5F5F7) > header (#EFEFF2) > window chrome (#ECECEF)
+    // Dark:  header (#2B2B31) > sidebar/panel (#25252A) > editor (#1F1F24) > window chrome (#1B1B1F)
+    static let panel = Color(nsColor: dynamicColor("panel", light: (0.961, 0.961, 0.969), dark: (0.145, 0.145, 0.165)))
+    static let raised = Color(nsColor: dynamicColor("raised", light: (0.937, 0.937, 0.949), dark: (0.169, 0.169, 0.192)))
+    static let activeTabSurface = Color(nsColor: dynamicColor("activeTab", light: (1.000, 1.000, 1.000), dark: (0.180, 0.180, 0.204)))
+    static let separator = Color.primary.opacity(0.11)
+    static let quietSeparator = Color(nsColor: dynamicAlpha("quietSeparator", light: (0, 0, 0, 0.085), dark: (1, 1, 1, 0.085)))
+    static let subtleDivider = Color(nsColor: dynamicAlpha("subtleDivider", light: (0, 0, 0, 0.065), dark: (1, 1, 1, 0.065)))
+    static let paneBorder = Color(nsColor: dynamicAlpha("paneBorder", light: (0, 0, 0, 0.095), dark: (1, 1, 1, 0.095)))
+    static let paneInset: CGFloat = 0
+    static let paneCornerRadius: CGFloat = 0
+    static let selectedSurface = Color.accentColor.opacity(0.12)
+    static let selectedBorder = Color(nsColor: .controlAccentColor).opacity(0.28)
+    static let rowHeight: CGFloat = 28
 
     private static func dynamicColor(_ name: String, light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> NSColor {
         NSColor(name: NSColor.Name("CodeFlight.chrome." + name)) { appearance in

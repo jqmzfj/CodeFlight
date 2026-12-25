@@ -25,7 +25,7 @@ struct WorkbenchView: View {
     @State private var showGitOperations = false
     @State private var sidebarVisible = true
     @State private var sidebarWidth: CGFloat = 252
-    @State private var toolRailWidth: CGFloat = 44
+    @State private var toolRailWidth: CGFloat = 38
     @State private var bottomToolHeight: CGFloat = 180
     @State private var toolHeights: [BottomTool: CGFloat] = [:]
     @State private var expandedFileItems: [UUID: Set<String>] = [:]
@@ -63,7 +63,7 @@ struct WorkbenchView: View {
         let perTool = defaults.double(forKey: "layout.split.main.bottom." + savedTool)
         let savedBottom = perTool > 0 ? perTool : defaults.double(forKey: "bottomToolHeight")
         _sidebarWidth = State(initialValue: savedSidebar > 0 ? max(180, savedSidebar) : 285)
-        _toolRailWidth = State(initialValue: savedRail > 0 ? min(72, max(36, savedRail)) : 44)
+        _toolRailWidth = State(initialValue: savedRail > 0 ? min(72, max(36, savedRail)) : 38)
         _bottomToolHeight = State(initialValue: savedBottom > 0 ? max(160, savedBottom) : 180)
         _bottomToolExpanded = State(initialValue: defaults.bool(forKey: "bottomToolExpanded"))
         _bottomTool = State(initialValue: BottomTool(rawValue: defaults.string(forKey: "bottomTool") ?? "") ?? .console)
@@ -79,7 +79,7 @@ struct WorkbenchView: View {
                 HStack(spacing: 0) {
                     toolRail
                     SplitDivider(axis: .vertical, dimension: $toolRailWidth, range: 36...72,
-                                 reset: { toolRailWidth = 44 },
+                                 reset: { toolRailWidth = 38 },
                                  commit: { UserDefaults.standard.set(toolRailWidth, forKey: "layout.toolRailWidth") })
                     if bottomToolExpanded {
                         WorkbenchSplit("main.bottom.\(bottomTool.rawValue)", axis: .horizontal,
@@ -234,24 +234,39 @@ struct WorkbenchView: View {
             RunToolbar(model: model)
         }
         ToolbarItem(placement: .principal) {
-            HStack(spacing: 8) {
-                Image(systemName: "folder")
-                    .foregroundStyle(.secondary)
+            // Unified Xcode-style Activity Bar pill: project + branch in one clean surface
+            HStack(spacing: 6) {
+                Image(systemName: "folder.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.accentColor.opacity(0.85))
                     .accessibilityHidden(true)
-                    .padding(.leading, 10)
                 Text(model.selectedProject?.name ?? "CodeFlight")
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1).truncationMode(.middle)
                     .frame(width: WorkbenchChipMetrics.labelWidth(model.selectedProject?.name ?? "CodeFlight",
                                                                   font: .systemFont(ofSize: 12, weight: .semibold),
-                                                                  minimum: 60, maximum: 160, slack: 4), alignment: .leading)
+                                                                  minimum: 56, maximum: 155, slack: 4), alignment: .leading)
                     .help(model.selectedProject?.path ?? "CodeFlight")
                 if model.selectedProjectID != nil {
-                    Spacer().frame(width: 3)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
                     branchControl
                 }
-                if model.isGitBusy { ProgressView().controlSize(.mini) }
-            }.fixedSize(horizontal: true, vertical: false)
+                if model.isGitBusy {
+                    ProgressView().controlSize(.mini).scaleEffect(0.75)
+                }
+            }
+            .padding(.leading, 10)
+            .padding(.trailing, model.selectedProjectID == nil ? 10 : 6)
+            .frame(height: 26)
+            .background(Color.primary.opacity(0.048), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.085), lineWidth: 0.5)
+            )
+            .fixedSize(horizontal: true, vertical: false)
         }
         ToolbarItemGroup(placement: .primaryAction) {
             runConfigurationMenu
@@ -285,10 +300,10 @@ struct WorkbenchView: View {
                             }
                         }
                     }
-                    Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).foregroundStyle(.secondary)
+                    Image(systemName: "chevron.down").font(.system(size: 7.5, weight: .semibold)).foregroundStyle(.tertiary)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 3.5)
-                .workbenchChipSurface()
+                .padding(.horizontal, 6).padding(.vertical, 3)
+                .workbenchRowHover(cornerRadius: 5)
             }.buttonStyle(.plain).accessibilityLabel(Copy.t("切换与管理分支", "Switch and manage branches", language: model.language))
                 .accessibilityValue(model.gitBranch)
                 .help(model.gitBranch.isEmpty ? Copy.t("切换与管理分支", "Switch and manage branches", language: model.language) : model.gitBranch)
@@ -397,18 +412,16 @@ struct WorkbenchView: View {
     }
 
     private var projectTabs: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 0) {
             GeometryReader { geometry in
                 let count = max(1, model.projects.count)
-                let spacing: CGFloat = 4
-                let horizontalPadding: CGFloat = 6
-                let usable = max(0, geometry.size.width - horizontalPadding * 2)
-                let equalWidth = (usable - CGFloat(count - 1) * spacing) / CGFloat(count)
-                let tabWidth = max(136, equalWidth)
+                let usable = max(0, geometry.size.width)
+                let equalWidth = usable / CGFloat(count)
+                let tabWidth = max(132, equalWidth)
 
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: spacing) {
+                        HStack(spacing: 0) {
                             ForEach(Array(model.projects.enumerated()), id: \.element.id) { index, project in
                                 let isActive = model.selectedProjectID == project.id
                                 let nextIsActive = index + 1 < model.projects.count && model.selectedProjectID == model.projects[index + 1].id
@@ -442,7 +455,6 @@ struct WorkbenchView: View {
                                 .id(project.id)
                             }
                         }
-                        .padding(.horizontal, horizontalPadding)
                         .frame(minWidth: geometry.size.width, alignment: .leading)
                     }
                     .onAppear { if let id = model.selectedProjectID { proxy.scrollTo(id, anchor: .center) } }
@@ -451,14 +463,16 @@ struct WorkbenchView: View {
                     }
                 }
             }
-            .frame(height: 28)
+            .frame(height: 29)
+
+            Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 15)
 
             Button { model.addProject() } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 11, weight: .medium))
             }
-            .buttonStyle(WorkbenchIconButtonStyle(size: 26, cornerRadius: 6))
-            .padding(.trailing, 8)
+            .buttonStyle(WorkbenchIconButtonStyle(size: 24, cornerRadius: 5))
+            .padding(.horizontal, 5)
             .accessibilityLabel(Copy.t("添加项目", "Add project", language: model.language))
             .help(Copy.t("添加项目", "Add project", language: model.language))
             .contextMenu {
@@ -466,8 +480,11 @@ struct WorkbenchView: View {
                 Button(Copy.t("克隆仓库…", "Clone repository…", language: model.language)) { model.showCloneSheet = true }
             }
         }
-        .frame(height: 34)
-        .background(WorkbenchChrome.bar)
+        .frame(height: 29)
+        .background(WorkbenchChrome.raised)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
+        }
     }
 
     private var toolRail: some View {
@@ -565,7 +582,7 @@ struct WorkbenchView: View {
 
     private func resetLayoutState() {
         sidebarWidth = 285
-        toolRailWidth = 44
+        toolRailWidth = 38
         bottomToolHeight = bottomTool == .gitTree ? 280 : 180
         toolHeights.removeAll()
         topPanel = .files
@@ -618,13 +635,8 @@ struct WorkbenchView: View {
 
     private func floatingPane<Content: View>(_ content: Content) -> some View {
         content
-            .background(WorkbenchChrome.panel, in: RoundedRectangle(cornerRadius: WorkbenchChrome.paneCornerRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: WorkbenchChrome.paneCornerRadius, style: .continuous)
-                    .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: WorkbenchChrome.paneCornerRadius, style: .continuous))
-            .padding(WorkbenchChrome.paneInset)
+            .background(WorkbenchChrome.panel)
+            .clipped()
     }
 
     @ViewBuilder private var topSidebar: some View {
@@ -810,7 +822,7 @@ struct WorkbenchView: View {
                             HStack(spacing: 6) {
                                 Image(systemName: fileIcon(for: path))
                                     .font(.system(size: 11))
-                                    .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
+                                    .foregroundStyle(isActive ? fileIconColor(for: path) : fileIconColor(for: path).opacity(0.68))
                                     .accessibilityHidden(true)
                                 Text(fileName)
                                     .font(.system(size: 11, weight: isActive ? .medium : .regular))
@@ -979,6 +991,22 @@ struct WorkbenchView: View {
         case "md", "markdown": return "doc.richtext"
         case "sh", "bash", "zsh": return "terminal"
         default: return "doc.text"
+        }
+    }
+
+    private func fileIconColor(for path: String) -> Color {
+        switch URL(fileURLWithPath: path).pathExtension.lowercased() {
+        case "swift": return .orange
+        case "ts", "tsx": return .blue
+        case "js", "mjs", "cjs", "jsx": return .yellow
+        case "vue": return .green
+        case "java", "kt", "kts": return .red
+        case "py": return .teal
+        case "json", "jsonc", "yaml", "yml", "toml": return .purple
+        case "css", "scss", "less": return .indigo
+        case "html", "xml", "svg": return .orange
+        case "sql": return .cyan
+        default: return .accentColor
         }
     }
 
@@ -1175,24 +1203,26 @@ struct ProjectTab: View {
                 .padding(.trailing, 5)
             }
         }
-        .frame(height: 28)
-        .background(active ? WorkbenchChrome.activeTabSurface : (hovering ? Color.primary.opacity(0.05) : .clear),
-                    in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay {
-            if active {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
-            }
-        }
+        .frame(height: 29)
+        .background(active ? WorkbenchChrome.activeTabSurface : (hovering ? Color.primary.opacity(0.04) : .clear))
         .overlay(alignment: .trailing) {
             if showTrailingDivider && !hovering {
                 Rectangle()
                     .fill(WorkbenchChrome.quietSeparator)
-                    .frame(width: 1, height: 14)
-                    .offset(x: 2)
+                    .frame(width: 1, height: 15)
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay(alignment: .leading) {
+            if active {
+                Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1)
+            }
+        }
+        .overlay(alignment: .trailing) {
+            if active {
+                Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1)
+            }
+        }
+        .contentShape(Rectangle())
         .onTapGesture { onSelect() }
         .help(project.path)
         .contextMenu {
@@ -1285,11 +1315,11 @@ struct RailButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .frame(width: 30, height: 30)
-            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(hovering ? 0.88 : 0.58))
-            .background(active ? Color.accentColor.opacity(0.14) : hovering ? Color.primary.opacity(0.06) : .clear,
-                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .frame(width: 28, height: 28)
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .foregroundStyle(active ? Color.accentColor : Color.primary.opacity(hovering ? 0.88 : 0.55))
+            .background(active ? Color.accentColor.opacity(0.13) : hovering ? Color.primary.opacity(0.055) : .clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .opacity(isEnabled ? (configuration.isPressed ? 0.65 : 1) : 0.32)
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)

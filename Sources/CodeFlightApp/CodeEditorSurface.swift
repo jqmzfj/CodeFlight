@@ -57,7 +57,7 @@ struct CodeEditorSurface: NSViewRepresentable {
         textView.textColor = .labelColor
         textView.insertionPointColor = .controlAccentColor
         textView.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
-        textView.textContainerInset = NSSize(width: 10, height: 10)
+        textView.textContainerInset = NSSize(width: 12, height: 12)
         textView.minSize = NSSize(width: 640, height: 480)
         textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isHorizontallyResizable = true
@@ -409,7 +409,7 @@ final class EditorGutterView: NSView {
         WorkbenchChrome.editorColor.setFill()
         bounds.fill()
 
-        NSColor.separatorColor.withAlphaComponent(0.32).setFill()
+        NSColor.separatorColor.withAlphaComponent(0.24).setFill()
         NSRect(x: bounds.width - 0.5, y: 0, width: 0.5, height: bounds.height).fill()
 
         guard let textView, let layoutManager = textView.layoutManager, let container = textView.textContainer, let scrollView else { return }
