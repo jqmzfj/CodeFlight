@@ -17,19 +17,21 @@ enum WorkbenchChipMetrics {
 enum WorkbenchChrome {
     static let editorColor = dynamicColor("editor", light: (1, 1, 1), dark: (0.105, 0.109, 0.118))
     static let editor = Color(nsColor: editorColor)
-    static let canvasColor = dynamicColor("canvas", light: (0.900, 0.908, 0.922), dark: (0.082, 0.086, 0.096))
+    static let canvasColor = dynamicColor("canvas", light: (0.926, 0.932, 0.943), dark: (0.082, 0.086, 0.096))
     static let canvas = Color(nsColor: canvasColor)
     static let bar = canvas
-    // IDEA-style surfaces: use small tonal steps first, and reserve a line for
-    // the few places where a resizable boundary needs a tactile affordance.
-    static let panel = Color(nsColor: dynamicColor("panel", light: (0.970, 0.974, 0.980), dark: (0.145, 0.150, 0.162)))
-    static let raised = Color(nsColor: dynamicColor("raised", light: (0.985, 0.988, 0.992), dark: (0.180, 0.185, 0.198)))
-    static let separator = Color.primary.opacity(0.12)
-    static let quietSeparator = Color.primary.opacity(0.06)
-    static let subtleDivider = Color.primary.opacity(0.06)
-    // Tone and canvas gaps establish the pane hierarchy. A faint single rim
-    // only finishes rounded edges, without turning the workspace into a grid.
-    static let paneBorder = Color.primary.opacity(0.09)
+    // Clean tonal hierarchy:
+    // Light: editor (#FFFFFF) > panel (#F9FAFB) > raised header (#F1F3F5) > outer canvas (#ECEEF0)
+    // Dark:  raised (#2E3033) > panel (#252629) > editor (#1B1C1E) > outer canvas (#151618)
+    static let panel = Color(nsColor: dynamicColor("panel", light: (0.976, 0.979, 0.984), dark: (0.145, 0.150, 0.162)))
+    static let raised = Color(nsColor: dynamicColor("raised", light: (0.946, 0.951, 0.960), dark: (0.180, 0.185, 0.198)))
+    static let activeTabSurface = Color(nsColor: dynamicColor("activeTab", light: (1.000, 1.000, 1.000), dark: (0.195, 0.205, 0.225)))
+    static let separator = Color.primary.opacity(0.13)
+    static let quietSeparator = Color(nsColor: dynamicAlpha("quietSeparator", light: (0, 0, 0, 0.09), dark: (1, 1, 1, 0.08)))
+    static let subtleDivider = Color(nsColor: dynamicAlpha("subtleDivider", light: (0, 0, 0, 0.08), dark: (1, 1, 1, 0.07)))
+    // Tone and canvas gaps establish the pane hierarchy. A crisp single rim
+    // finishes rounded edges cleanly in both Light and Dark appearances.
+    static let paneBorder = Color(nsColor: dynamicAlpha("paneBorder", light: (0, 0, 0, 0.11), dark: (1, 1, 1, 0.10)))
     // Two pane insets plus the 5pt resize target make a compact 7pt gutter.
     static let paneInset: CGFloat = 1
     static let paneCornerRadius: CGFloat = 7
@@ -41,6 +43,13 @@ enum WorkbenchChrome {
         NSColor(name: NSColor.Name("CodeFlight.chrome." + name)) { appearance in
             let value = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
             return NSColor(srgbRed: value.0, green: value.1, blue: value.2, alpha: 1)
+        }
+    }
+
+    private static func dynamicAlpha(_ name: String, light: (CGFloat, CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat, CGFloat)) -> NSColor {
+        NSColor(name: NSColor.Name("CodeFlight.chrome." + name)) { appearance in
+            let value = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: value.0, green: value.1, blue: value.2, alpha: value.3)
         }
     }
 }

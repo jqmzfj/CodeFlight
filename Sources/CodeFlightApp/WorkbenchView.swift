@@ -95,6 +95,7 @@ struct WorkbenchView: View {
             }
         }
         .background(WorkbenchWindowAnchor(theme: model.theme).frame(width: 0, height: 0))
+        .preferredColorScheme(model.theme.colorScheme)
         .toolbarRole(.editor)
         .toolbar { workbenchToolbar }
         .task(id: model.background) { await backdrop.load(backgroundURL) }
@@ -1011,8 +1012,14 @@ struct ProjectTab: View {
             Spacer().frame(width: 4)
         }
         .fixedSize(horizontal: true, vertical: false)
-        .background(active ? WorkbenchChrome.selectedSurface : (hovering ? Color.primary.opacity(0.035) : .clear),
+        .background(active ? WorkbenchChrome.activeTabSurface : (hovering ? Color.primary.opacity(0.05) : .clear),
                     in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .overlay {
+            if active {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
+            }
+        }
         .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .onTapGesture { onSelect() }
         .help(project.path)

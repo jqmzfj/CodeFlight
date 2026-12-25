@@ -3,10 +3,17 @@ import AppKit
 
 @MainActor
 enum RunLogHighlighter {
-    private static let infoColor = NSColor(red: 0.30, green: 0.65, blue: 1.0, alpha: 1.0) // cyan-blue
-    private static let warnColor = NSColor(red: 0.95, green: 0.72, blue: 0.20, alpha: 1.0) // golden yellow
-    private static let errorColor = NSColor(red: 0.96, green: 0.35, blue: 0.35, alpha: 1.0) // soft red
-    private static let successColor = NSColor(red: 0.28, green: 0.82, blue: 0.45, alpha: 1.0) // spring green
+    private static func dynamic(_ name: String, light: (CGFloat, CGFloat, CGFloat), dark: (CGFloat, CGFloat, CGFloat)) -> NSColor {
+        NSColor(name: NSColor.Name("CodeFlight.log." + name)) { appearance in
+            let v = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: v.0, green: v.1, blue: v.2, alpha: 1)
+        }
+    }
+
+    private static let infoColor = dynamic("info", light: (0.06, 0.38, 0.78), dark: (0.35, 0.68, 1.00))
+    private static let warnColor = dynamic("warn", light: (0.68, 0.42, 0.00), dark: (0.95, 0.72, 0.20))
+    private static let errorColor = dynamic("error", light: (0.78, 0.14, 0.16), dark: (0.96, 0.38, 0.38))
+    private static let successColor = dynamic("success", light: (0.08, 0.50, 0.24), dark: (0.30, 0.82, 0.48))
     private static let dimColor = NSColor.secondaryLabelColor
     private static let regularFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
     private static let boldFont = NSFont.monospacedSystemFont(ofSize: 11, weight: .bold)

@@ -11,6 +11,7 @@ struct GitStructuredDiff: View {
     var codeLanguage = ""
     var discard: ((Int, String) -> Void)? = nil
     let apply: (Int, String, Bool) -> Void
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage("layout.diff.leftFraction") private var leftFraction = 0.5
     @State private var horizontal = GitDiffHorizontalState()
     @State private var readingTracker = GitDiffReadingTracker()
@@ -51,7 +52,7 @@ struct GitStructuredDiff: View {
                                 case .unified(let line):
                                     code(PreviewLinePolicy.lines(in: line).first ?? " ").fixedSize(horizontal: true, vertical: true)
                                         .padding(.horizontal, 12).frame(minWidth: max(560, geometry.size.width), minHeight: 21, alignment: .leading)
-                                        .background(line.hasPrefix("+") ? Color.green.opacity(0.07) : line.hasPrefix("-") ? Color.red.opacity(0.07) : .clear)
+                                        .background(line.hasPrefix("+") ? diffBackground(for: .green) : line.hasPrefix("-") ? diffBackground(for: .red) : .clear)
                                 }
                                 }
                                 .id((split ? "split-" : "unified-") + entry.id)
@@ -186,16 +187,22 @@ struct GitStructuredDiff: View {
             label: side == .old ? text("横向滚动原版本", "Scroll original horizontally") : text("横向滚动新版本", "Scroll revised horizontally"))
             .frame(width: width)
     }
+    private func diffBackground(for tint: Color) -> Color {
+        if tint == .green {
+            return colorScheme == .dark
+                ? Color(red: 0.16, green: 0.45, blue: 0.24).opacity(0.22)
+                : Color(red: 0.12, green: 0.68, blue: 0.32).opacity(0.11)
+        } else if tint == .red {
+            return colorScheme == .dark
+                ? Color(red: 0.60, green: 0.18, blue: 0.22).opacity(0.22)
+                : Color(red: 0.88, green: 0.20, blue: 0.24).opacity(0.10)
+        }
+        return .clear
+    }
+
     private func cell(number: Int?, value: String?, tint: Color, width: CGFloat, side: GitDiffSide) -> some View {
         let isChanged = tint != .clear
-        let bgTint: Color = {
-            if tint == .green {
-                return Color(red: 0.16, green: 0.45, blue: 0.24).opacity(0.22)
-            } else if tint == .red {
-                return Color(red: 0.60, green: 0.18, blue: 0.22).opacity(0.22)
-            }
-            return .clear
-        }()
+        let bgTint = diffBackground(for: tint)
 
         return HStack(spacing: 0) {
             Text(number.map(String.init) ?? "")
