@@ -81,8 +81,11 @@ struct GitHistoryNavigator: View {
     }
 
     private func handleFilterLogBySelected() {
-        guard let ref = selectedReference else { return }
-        onNavigateToBranchHead?(ref)
+        if let ref = selectedReference {
+            selection = ref
+            onNavigateToBranchHead?(ref)
+        }
+        searchFocused = true
     }
 
     private func expandAll() {
@@ -238,7 +241,7 @@ struct GitHistoryNavigator: View {
     }
 
     private enum BranchRailItem: Int, CaseIterable, Identifiable {
-        case collapse, newBranch, checkout, delete, compare, filterLog, navigateHead, favorite, selectCurrent, viewOptions, groupByDirectory, expandAll, collapseAll
+        case collapse, fetch, newBranch, checkout, delete, compare, filterLog, favorite, selectCurrent, viewOptions, groupByDirectory, expandAll, collapseAll
         var id: Int { rawValue }
     }
 
@@ -305,13 +308,22 @@ struct GitHistoryNavigator: View {
             railButton(icon: "chevron.left", helpText: text("收起分支面板", "Collapse branches panel")) {
                 onCollapse?()
             }
+        case .fetch:
+            Button {
+                model.gitAction(.fetch)
+            } label: {
+                GitFetchDashedIcon(color: (model.isGitBusy || !model.isGitRepository) ? .secondary.opacity(0.35) : .secondary)
+            }
+            .buttonStyle(WorkbenchIconButtonStyle(size: 22, cornerRadius: 5))
+            .disabled(model.isGitBusy || !model.isGitRepository)
+            .help(text("提取远程更新 (Fetch)", "Fetch remote updates"))
         case .newBranch:
             railButton(icon: "plus", helpText: text("新建分支…", "New branch…")) {
                 newBranch()
             }
             .disabled(model.isGitBusy)
         case .checkout:
-            railButton(icon: "arrow.down.left", helpText: text("检出选中分支", "Checkout selected branch")) {
+            railButton(icon: "arrow.triangle.branch", helpText: text("检出选中分支", "Checkout selected branch")) {
                 handleCheckoutSelected()
             }
             .disabled(model.isGitBusy || selectedBranchName == nil || selectedBranchName == model.gitBranch)
@@ -326,19 +338,9 @@ struct GitHistoryNavigator: View {
             }
             .disabled(selectedReference == nil)
         case .filterLog:
-            railButton(icon: "magnifyingglass", helpText: text("在日志中按此分支筛选", "Filter log by selected branch")) {
+            railButton(icon: "magnifyingglass", helpText: text("搜索 / 筛选分支", "Search / filter branches")) {
                 handleFilterLogBySelected()
             }
-            .disabled(selectedReference == nil)
-        case .navigateHead:
-            Button {
-                if let ref = selectedReference { onNavigateToBranchHead?(ref) }
-            } label: {
-                NavigateToHeadIcon(color: selectedReference == nil ? .secondary.opacity(0.35) : .secondary)
-            }
-            .buttonStyle(WorkbenchIconButtonStyle(size: 22, cornerRadius: 5))
-            .disabled(selectedReference == nil)
-            .help(text("在日志中导航到所选分支的 HEAD", "Navigate Log to Selected Branch Head"))
         case .favorite:
             railButton(
                 icon: isSelectedFavorite ? "star.fill" : "star",
@@ -397,11 +399,14 @@ struct GitHistoryNavigator: View {
         switch item {
         case .collapse:
             Button { onCollapse?() } label: { Label(text("收起分支面板", "Collapse branches panel"), systemImage: "chevron.left") }
+        case .fetch:
+            Button { model.gitAction(.fetch) } label: { Label(text("提取远程更新 (Fetch)", "Fetch remote updates"), systemImage: "arrow.down.left.circle") }
+                .disabled(model.isGitBusy || !model.isGitRepository)
         case .newBranch:
             Button { newBranch() } label: { Label(text("新建分支…", "New branch…"), systemImage: "plus") }
                 .disabled(model.isGitBusy)
         case .checkout:
-            Button { handleCheckoutSelected() } label: { Label(text("检出选中分支", "Checkout selected branch"), systemImage: "arrow.down.left") }
+            Button { handleCheckoutSelected() } label: { Label(text("检出选中分支", "Checkout selected branch"), systemImage: "arrow.triangle.branch") }
                 .disabled(model.isGitBusy || selectedBranchName == nil || selectedBranchName == model.gitBranch)
         case .delete:
             Button(role: .destructive) {
@@ -412,11 +417,7 @@ struct GitHistoryNavigator: View {
             Button { if let ref = selectedReference { compare(ref) } } label: { Label(text("与当前分支比较…", "Compare with current branch…"), systemImage: "arrow.left.arrow.right") }
                 .disabled(selectedReference == nil)
         case .filterLog:
-            Button { handleFilterLogBySelected() } label: { Label(text("在日志中按此分支筛选", "Filter log by selected branch"), systemImage: "magnifyingglass") }
-                .disabled(selectedReference == nil)
-        case .navigateHead:
-            Button { if let ref = selectedReference { onNavigateToBranchHead?(ref) } } label: { Label(text("定位到分支 HEAD", "Navigate to branch HEAD"), systemImage: "arrow.down.left.square") }
-                .disabled(selectedReference == nil)
+            Button { handleFilterLogBySelected() } label: { Label(text("搜索 / 筛选分支", "Search / filter branches"), systemImage: "magnifyingglass") }
         case .favorite:
             Button {
                 if let name = selectedBranchName { toggleFavorite(name) }
@@ -604,9 +605,11 @@ struct GitHistoryNavigator: View {
             if prefix != "refs/tags/" {
                 Divider()
                 if current {
-                    Button(text("推送…", "Push…")) { model.gitAction(.push) }
+                    Button(text("提取 (Fetch)", "Fetch")) { model.gitAction(.fetch) }
+                        .disabled(model.isGitBusy)
+                    Button(text("更新 / 拉取 (Pull)…", "Update / Pull…")) { model.gitAction(.pull) }
                         .disabled(model.isGitBusy || model.gitOperationState != nil)
-                    Button(text("拉取更新…", "Update / Pull…")) { model.gitAction(.pull) }
+                    Button(text("推送 (Push)…", "Push…")) { model.gitAction(.push) }
                         .disabled(model.isGitBusy || model.gitOperationState != nil)
                 } else {
                     Button(text("切换分支", "Checkout branch")) {
@@ -630,9 +633,9 @@ struct GitHistoryNavigator: View {
     }
 }
 
-/// Matches JetBrains "Navigate Log to Selected Branch Head" icon:
-/// a dashed corner box with a dashed diagonal arrow pointing into it.
-struct NavigateToHeadIcon: View {
+/// Matches JetBrains IDEA's "Fetch" (提取) icon:
+/// a dashed corner box with a dashed diagonal down-left arrow pointing into it.
+struct GitFetchDashedIcon: View {
     var color: Color = .secondary
     var size: CGFloat = 13
 

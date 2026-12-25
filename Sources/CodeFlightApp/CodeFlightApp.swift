@@ -3111,7 +3111,7 @@ struct WorkbenchCommands: Commands {
             Button(Copy.t("推送 (Push)…", "Push…", language: model.language)) { model.gitAction(.push) }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
                 .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy)
-            Button(Copy.t("获取远程更新 (Fetch)", "Fetch", language: model.language)) { model.gitAction(.fetch) }
+            Button(Copy.t("提取远程更新 (Fetch)", "Fetch", language: model.language)) { model.gitAction(.fetch) }
                 .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy)
             Divider()
             Button(Copy.t("分支与仓库操作…", "Branches & VCS Operations…", language: model.language)) { model.branchPopoverToggleRequest = UUID() }

@@ -22,6 +22,7 @@ struct GitChangesPanel: View {
     @AppStorage("layout.gitChanges.untrackedExpanded") private var untrackedExpanded = true
     @AppStorage("layout.gitChanges.conflictsExpanded") private var conflictsExpanded = true
     @AppStorage("layout.gitChanges.groupByDirectory") private var groupByDirectory = false
+    @AppStorage("layout.gitChanges.showUntracked") private var showUntracked = true
     @FocusState private var messageFocused: Bool
 
     enum CommitTab: String {
@@ -52,7 +53,7 @@ struct GitChangesPanel: View {
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
     private var staged: [GitChange] { model.gitChanges.filter { $0.isStaged && matches($0) } }
     private var modified: [GitChange] { model.gitChanges.filter { $0.isUnstaged && !$0.isConflicted && $0.state != "??" && matches($0) } }
-    private var untracked: [GitChange] { model.gitChanges.filter { $0.state == "??" && matches($0) } }
+    private var untracked: [GitChange] { showUntracked ? model.gitChanges.filter { $0.state == "??" && matches($0) } : [] }
     private var unstaged: [GitChange] { model.gitChanges.filter { $0.isUnstaged && !$0.isConflicted && matches($0) } }
     private var conflicted: [GitChange] { model.gitChanges.filter { $0.isConflicted && matches($0) } }
     private var checkedChanges: [GitChange] { model.gitChanges.filter { isChecked($0) } }
@@ -198,7 +199,9 @@ struct GitChangesPanel: View {
             .buttonStyle(WorkbenchIconButtonStyle())
             .help(text("刷新", "Refresh"))
 
-            let discardables = targets(.discard, selected: selection)
+            let selectedDiscardables = targets(.discard, selected: selection)
+            let checkedDiscardables = checkedChanges.filter { $0.isUnstaged && !$0.isConflicted }
+            let discardables = selectedDiscardables.isEmpty ? checkedDiscardables : selectedDiscardables
             Button {
                 if !discardables.isEmpty { model.gitBatchFileAction(.discard, changes: discardables) }
             } label: {
@@ -206,7 +209,7 @@ struct GitChangesPanel: View {
             }
             .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(discardables.isEmpty || model.isGitBusy)
-            .help(text("回滚所选工作区修改 ⌘⌥Z", "Rollback selected working changes ⌘⌥Z"))
+            .help(text("回滚所选或已勾选的工作区修改 ⌘⌥Z", "Rollback selected or checked working changes ⌘⌥Z"))
 
             Button {
                 if let first = selection.first, let change = model.gitChanges.first(where: { $0.path == first.path }) {
@@ -220,16 +223,39 @@ struct GitChangesPanel: View {
             .help(text("显示差异", "Show diff"))
 
             Button {
-                model.gitAction(.pull)
+                model.gitAction(.fetch)
             } label: {
-                Image(systemName: "arrow.down.to.line").font(.system(size: 11))
+                GitFetchDashedIcon(color: (model.isGitBusy || !model.isGitRepository) ? .secondary.opacity(0.35) : .secondary, size: 12)
             }
             .buttonStyle(WorkbenchIconButtonStyle())
-            .disabled(model.isGitBusy)
-            .help(text("拉取更改", "Pull changes"))
+            .disabled(model.isGitBusy || !model.isGitRepository)
+            .help(text("提取远程更新 (Fetch)", "Fetch remote updates"))
+
+            Button {
+                model.gitAction(.pull)
+            } label: {
+                Image(systemName: "arrow.down.left").font(.system(size: 11))
+            }
+            .buttonStyle(WorkbenchIconButtonStyle())
+            .disabled(model.isGitBusy || !model.isGitRepository)
+            .help(text("更新 / 拉取 (Pull) ⌘T", "Update / Pull ⌘T"))
 
             Menu {
-                Toggle(text("自动暂存更改", "Auto stage"), isOn: .constant(true))
+                Toggle(text("按目录分组", "Group by directory"), isOn: $groupByDirectory)
+                Toggle(text("显示未跟踪文件", "Show unversioned files"), isOn: $showUntracked)
+                Divider()
+                Button(text("全部展开", "Expand all")) {
+                    stagedExpanded = true
+                    modifiedExpanded = true
+                    untrackedExpanded = true
+                    conflictsExpanded = true
+                }
+                Button(text("全部折叠", "Collapse all")) {
+                    stagedExpanded = false
+                    modifiedExpanded = false
+                    untrackedExpanded = false
+                    conflictsExpanded = false
+                }
             } label: {
                 Image(systemName: "eye").font(.system(size: 11))
             }

@@ -150,12 +150,22 @@ struct GitHistoryPanel: View {
                 ProgressView().controlSize(.mini).padding(.trailing, 2)
             }
 
-            // Pull
+            // Fetch (提取)
+            Button {
+                model.gitAction(.fetch)
+            } label: {
+                GitFetchDashedIcon(color: (model.isGitBusy || !model.isGitRepository) ? .secondary.opacity(0.35) : .secondary, size: 12)
+            }
+            .buttonStyle(WorkbenchIconButtonStyle())
+            .disabled(model.isGitBusy || !model.isGitRepository)
+            .help(Copy.t("提取远程更新 (Fetch)", "Fetch remote updates", language: model.language))
+
+            // Pull / Update Project
             Button {
                 model.gitAction(.pull)
             } label: {
                 HStack(spacing: 2) {
-                    Image(systemName: "arrow.down").font(.system(size: 10.5))
+                    Image(systemName: "arrow.down.left").font(.system(size: 10.5))
                     if let behind = model.gitTracking?.behind, behind > 0 {
                         Text("\(behind)")
                             .font(.system(size: 9, weight: .bold))
@@ -167,14 +177,14 @@ struct GitHistoryPanel: View {
             }
             .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(model.isGitBusy || !model.isGitRepository)
-            .help(Copy.t("拉取远程更改 (Pull)", "Pull remote changes", language: model.language))
+            .help(Copy.t("更新 / 拉取 (Pull) ⌘T", "Update / Pull ⌘T", language: model.language))
 
             // Push
             Button {
                 model.gitAction(.push)
             } label: {
                 HStack(spacing: 2) {
-                    Image(systemName: "arrow.up").font(.system(size: 10.5))
+                    Image(systemName: "arrow.up.right").font(.system(size: 10.5))
                     if let ahead = model.gitTracking?.ahead, ahead > 0 {
                         Text("\(ahead)")
                             .font(.system(size: 9, weight: .bold))
@@ -186,17 +196,7 @@ struct GitHistoryPanel: View {
             }
             .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(model.isGitBusy || !model.isGitRepository)
-            .help(Copy.t("推送本地提交 (Push)", "Push local commits", language: model.language))
-
-            // Fetch
-            Button {
-                model.gitAction(.fetch)
-            } label: {
-                Image(systemName: "arrow.clockwise.icloud").font(.system(size: 11))
-            }
-            .buttonStyle(WorkbenchIconButtonStyle())
-            .disabled(model.isGitBusy || !model.isGitRepository)
-            .help(Copy.t("获取远程更新 (Fetch)", "Fetch remote updates", language: model.language))
+            .help(Copy.t("推送 (Push) ⌘⇧K", "Push ⌘⇧K", language: model.language))
 
             // Refresh
             Button {
@@ -215,7 +215,7 @@ struct GitHistoryPanel: View {
                     Button(Copy.t("刷新 Git 历史", "Refresh Git history", language: model.language)) { refreshRepository() }
                 }
                 Divider()
-                Button(Copy.t("获取远程更新（Fetch）", "Fetch remote updates", language: model.language)) { model.gitAction(.fetch) }
+                Button(Copy.t("提取远程更新 (Fetch)", "Fetch remote updates", language: model.language)) { model.gitAction(.fetch) }
             } label: {
                 Image(systemName: "ellipsis")
             }

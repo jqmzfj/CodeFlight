@@ -32,11 +32,16 @@ struct GitBranchPopover<Advanced: View>: View {
                     Button { run(newBranch) } label: { Label(text("新建", "New"), systemImage: "plus") }
                     Button { run(manageTags) } label: { Label(text("标签", "Tags"), systemImage: "tag") }
                     Spacer()
-                    Button { model.gitAction(.fetch) } label: { Label("Fetch", systemImage: "arrow.clockwise") }
+                    Button { model.gitAction(.fetch) } label: {
+                        HStack(spacing: 4) {
+                            GitFetchDashedIcon(color: .primary, size: 12)
+                            Text(text("提取 (Fetch)", "Fetch"))
+                        }
+                    }
                 }.buttonStyle(.borderless).font(.system(size: 12)).padding(.horizontal, 12).padding(.bottom, 10).disabled(model.isGitBusy)
                 HStack(spacing: 14) {
-                    Button { run { model.gitAction(.pull) } } label: { Label(text("拉取", "Pull"), systemImage: "arrow.down") }
-                    Button { run { model.gitAction(.push) } } label: { Label(text("推送", "Push"), systemImage: "arrow.up") }
+                    Button { run { model.gitAction(.pull) } } label: { Label(text("拉取 (Pull)", "Pull"), systemImage: "arrow.down.left") }
+                    Button { run { model.gitAction(.push) } } label: { Label(text("推送 (Push)", "Push"), systemImage: "arrow.up.right") }
                     Spacer()
                     if model.isGitBusy { ProgressView().controlSize(.mini) }
                 }.buttonStyle(.borderless).font(.system(size: 12)).padding(.horizontal, 12).padding(.bottom, 10).disabled(model.isGitBusy)
