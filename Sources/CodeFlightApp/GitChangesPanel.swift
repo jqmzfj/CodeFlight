@@ -643,11 +643,15 @@ struct GitChangesPanel: View {
             }
 
             ZStack(alignment: .topLeading) {
-                TextEditor(text: $model.commitMessage).font(.system(size: 12)).focused($messageFocused)
-                    .scrollContentBackground(.hidden).padding(5)
+                TextEditor(text: $model.commitMessage)
+                    .font(.system(size: 12))
+                    .focused($messageFocused)
+                    .scrollContentBackground(.hidden)
+                    .scrollIndicators(.hidden)
+                    .padding(6)
                 if model.commitMessage.isEmpty {
                     Text(text("输入本次修改的说明…", "Describe your changes…"))
-                        .font(.system(size: 11)).foregroundStyle(.tertiary).padding(.horizontal, 10).padding(.top, 9).allowsHitTesting(false)
+                        .font(.system(size: 11)).foregroundStyle(.tertiary).padding(.horizontal, 11).padding(.top, 10).allowsHitTesting(false)
                 }
             }
             .frame(maxHeight: .infinity)
