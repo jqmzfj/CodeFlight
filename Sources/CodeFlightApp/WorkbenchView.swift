@@ -635,8 +635,13 @@ struct WorkbenchView: View {
 
     private func floatingPane<Content: View>(_ content: Content) -> some View {
         content
-            .background(WorkbenchChrome.panel)
-            .clipped()
+            .background(WorkbenchChrome.panel, in: RoundedRectangle(cornerRadius: WorkbenchChrome.paneCornerRadius, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: WorkbenchChrome.paneCornerRadius, style: .continuous)
+                    .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: WorkbenchChrome.paneCornerRadius, style: .continuous))
+            .padding(WorkbenchChrome.paneInset)
     }
 
     @ViewBuilder private var topSidebar: some View {

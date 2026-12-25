@@ -13,8 +13,8 @@ enum WorkbenchLayout {
 
 
 enum SplitSizing {
-    // 3pt interactive drag target centered on a crisp 1px Xcode hairline divider.
-    static let divider: CGFloat = 3
+    // Modular floating-pane layout: 5pt invisible drag gutter + 1pt pane inset on each side = 7pt clean separation.
+    static let divider: CGFloat = 5
 
     static func bounds(extent: CGFloat, minimum: CGFloat, otherMinimum: CGFloat) -> ClosedRange<CGFloat> {
         minimum...max(minimum, extent - divider - otherMinimum)
