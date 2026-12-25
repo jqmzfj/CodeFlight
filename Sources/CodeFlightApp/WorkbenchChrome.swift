@@ -23,7 +23,7 @@ enum WorkbenchChrome {
     // Clean tonal hierarchy:
     // Light: editor (#FFFFFF) > panel (#F9FAFB) > raised header (#F1F3F5) > outer canvas (#ECEEF0)
     // Dark:  raised (#2E3033) > panel (#252629) > editor (#1B1C1E) > outer canvas (#151618)
-    static let panel = Color(nsColor: dynamicColor("panel", light: (0.976, 0.979, 0.984), dark: (0.145, 0.150, 0.162)))
+    static let panel = Color(nsColor: dynamicColor("panel", light: (0.965, 0.968, 0.974), dark: (0.145, 0.150, 0.162)))
     static let raised = Color(nsColor: dynamicColor("raised", light: (0.946, 0.951, 0.960), dark: (0.180, 0.185, 0.198)))
     static let activeTabSurface = Color(nsColor: dynamicColor("activeTab", light: (1.000, 1.000, 1.000), dark: (0.195, 0.205, 0.225)))
     static let separator = Color.primary.opacity(0.13)
@@ -35,7 +35,7 @@ enum WorkbenchChrome {
     // Two pane insets plus the 5pt resize target make a compact 7pt gutter.
     static let paneInset: CGFloat = 1
     static let paneCornerRadius: CGFloat = 7
-    static let selectedSurface = Color.accentColor.opacity(0.12)
+    static let selectedSurface = Color.accentColor.opacity(0.13)
     static let selectedBorder = Color(nsColor: .controlAccentColor).opacity(0.30)
     static let rowHeight: CGFloat = 30
 

@@ -81,7 +81,8 @@ struct NativeFileTree: NSViewRepresentable {
         outline.rowHeight = 26
         outline.intercellSpacing = NSSize(width: 0, height: 1)
         outline.indentationPerLevel = 16
-        outline.style = .sourceList
+        outline.style = .plain
+        outline.selectionHighlightStyle = .regular
         outline.backgroundColor = .clear
         outline.allowsEmptySelection = true
         outline.allowsMultipleSelection = false
@@ -414,12 +415,17 @@ private final class FileTreeRowView: NSTableRowView {
 
     override func drawSelection(in dirtyRect: NSRect) {
         guard selectionHighlightStyle != .none else { return }
-        let rect = bounds.insetBy(dx: 4, dy: 1)
+        let rect = bounds.insetBy(dx: 6, dy: 1)
         let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
-        NSColor.controlAccentColor.withAlphaComponent(isEmphasized ? 0.15 : 0.10).setFill()
-        path.fill()
-        NSColor.controlAccentColor.withAlphaComponent(isEmphasized ? 0.28 : 0.16).setStroke()
-        path.lineWidth = 0.5
-        path.stroke()
+        if isEmphasized {
+            NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
+            path.fill()
+            NSColor.controlAccentColor.withAlphaComponent(0.24).setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
+        } else {
+            NSColor.labelColor.withAlphaComponent(0.065).setFill()
+            path.fill()
+        }
     }
 }

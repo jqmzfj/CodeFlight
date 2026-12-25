@@ -147,32 +147,77 @@ struct GitHistoryNavigator: View {
                 .onSubmit { selectFirstMatch() }
                 .onExitCommand { search = "" }
 
-                List(selection: $selection) {
-                    Label("HEAD(\(text("当前分支", "current branch")))", systemImage: "arrow.triangle.branch")
-                        .tag("HEAD")
-                        .font(.system(size: 11))
+                ScrollView(.vertical, showsIndicators: true) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.triangle.branch")
+                                .font(.system(size: 11))
+                                .foregroundStyle(selection == "HEAD" ? Color.accentColor : Color.secondary)
+                                .frame(width: 14)
+                            Text("HEAD(\(text("当前分支", "current branch")))")
+                                .font(.system(size: 11, weight: selection == "HEAD" ? .medium : .regular))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 8)
+                        .frame(height: 24)
+                        .workbenchRowHover(selected: selection == "HEAD", cornerRadius: 6)
+                        .onTapGesture { selection = "HEAD" }
 
-                    DisclosureGroup(isExpanded: $localExpanded) {
-                        localBranchesTree
-                    } label: { Text(text("本地", "Local")) }
+                        DisclosureGroup(isExpanded: $localExpanded) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                localBranchesTree
+                            }
+                            .padding(.top, 2)
+                        } label: {
+                            Text(text("本地", "Local"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.top, 2)
 
-                    DisclosureGroup(isExpanded: $remoteExpanded) {
-                        remoteBranchesTree
-                    } label: { Text(text("远程", "Remote")) }
+                        DisclosureGroup(isExpanded: $remoteExpanded) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                remoteBranchesTree
+                            }
+                            .padding(.top, 2)
+                        } label: {
+                            Text(text("远程", "Remote"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.top, 2)
 
-                    DisclosureGroup(isExpanded: $tagsExpanded) {
-                        tagsTree
-                    } label: { Text(text("标签", "Tags")) }
+                        DisclosureGroup(isExpanded: $tagsExpanded) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                tagsTree
+                            }
+                            .padding(.top, 2)
+                        } label: {
+                            Text(text("标签", "Tags"))
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.top, 2)
 
-                    if !search.isEmpty && filtered(model.gitBranches + model.gitRemoteBranches + model.gitTags).isEmpty {
-                        Text(text("没有匹配的引用", "No matching references")).foregroundStyle(.secondary)
+                        if !search.isEmpty && filtered(model.gitBranches + model.gitRemoteBranches + model.gitTags).isEmpty {
+                            Text(text("没有匹配的引用", "No matching references"))
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                        }
                     }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .listStyle(.sidebar)
-                .scrollContentBackground(.hidden)
                 .accessibilityLabel(text("分支导航", "Branch navigator"))
                 .font(.system(size: 11)).foregroundStyle(.primary).controlSize(.small)
-                .environment(\.defaultMinListRowHeight, GitGraphCell.rowHeight)
             }
         }
         .frame(maxHeight: .infinity)
@@ -434,6 +479,7 @@ struct GitHistoryNavigator: View {
 
     private func branchRow(name: String, displayName: String, prefix: String) -> some View {
         let reference = prefix + name
+        let selected = selection == reference
         let current = prefix == "refs/heads/" && name == model.gitBranch
         let isFav = favoriteBranches.contains(name) || favoriteBranches.contains(displayName)
 
@@ -445,15 +491,16 @@ struct GitHistoryNavigator: View {
                     .font(.system(size: 10))
             } else if prefix == "refs/tags/" {
                 Image(systemName: "tag")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                     .frame(width: 12)
             } else {
                 Image(systemName: "arrow.triangle.branch")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                     .frame(width: 12)
             }
 
             Text(displayName)
+                .font(.system(size: 11, weight: selected ? .medium : .regular))
                 .lineLimit(1)
                 .truncationMode(.middle)
 
@@ -462,17 +509,21 @@ struct GitHistoryNavigator: View {
             if current {
                 Image(systemName: "checkmark")
                     .foregroundStyle(Color.accentColor)
-                    .font(.system(size: 9))
+                    .font(.system(size: 9, weight: .semibold))
             }
         }
-        .frame(height: 20)
-        .contentShape(Rectangle())
+        .padding(.horizontal, 8)
+        .frame(height: 22)
+        .workbenchRowHover(selected: selected, cornerRadius: 6)
         .onTapGesture(count: 2) {
+            selection = reference
             guard prefix != "refs/tags/", !current, !model.isGitBusy, model.gitOperationState == nil else { return }
             if prefix == "refs/remotes/" { model.checkoutRemoteBranch(name) }
             else { model.checkoutBranch(name) }
         }
-        .tag(reference)
+        .onTapGesture(count: 1) {
+            selection = reference
+        }
         .help(prefix != "refs/tags/" && !current ? name + text("（双击切换分支）", " (Double-click to checkout)") : name)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(displayName + (current ? text("，当前检出分支", ", checked out branch") : ""))
