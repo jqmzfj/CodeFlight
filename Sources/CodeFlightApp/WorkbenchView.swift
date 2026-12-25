@@ -33,6 +33,9 @@ struct WorkbenchView: View {
     @State private var showEditorSearch = false
     @State private var editorSearch = ""
     @State private var editorNavigation: FileSearchNavigation?
+    enum RichPreviewMode: String { case source, split, preview }
+    @State private var markdownViewMode: RichPreviewMode = .split
+    @State private var structuredPreviewActive = false
     @State private var editorCursorLine = 1
     @State private var editorCursorColumn = 1
     @FocusState private var editorSearchFocused: Bool
@@ -183,6 +186,7 @@ struct WorkbenchView: View {
             editorNavigation = nil
             editorCursorLine = 1
             editorCursorColumn = 1
+            structuredPreviewActive = false
             if previewSnapshot?.file != file { previewSnapshot = nil }
         }
         .onChange(of: model.fileContent) { content in
@@ -777,14 +781,15 @@ struct WorkbenchView: View {
             } else if !model.diffContent.isEmpty {
                 GitDiffWorkspace(model: model)
             } else if model.shouldUseInlineEditor {
-                CodeEditorSurface(
+                let resolvedLang = FileLanguageResolver.resolve(path: model.selectedFile)
+                let inlineEditor = CodeEditorSurface(
                     file: model.selectedFile,
                     text: Binding(
                         get: { model.editorDraft },
                         set: { model.updateEditorDraft($0) }
                     ),
                     fontSize: model.editorFontSize,
-                    language: URL(fileURLWithPath: model.selectedFile).pathExtension.lowercased(),
+                    language: resolvedLang,
                     search: editorSearch,
                     navigation: editorNavigation?.file == model.selectedFile ? editorNavigation : nil,
                     onTextChange: { _ in },
@@ -794,6 +799,30 @@ struct WorkbenchView: View {
                         if editorCursorColumn != column { editorCursorColumn = column }
                     }
                 )
+                if FileLanguageResolver.isMarkdown(path: model.selectedFile) {
+                    switch markdownViewMode {
+                    case .source:
+                        inlineEditor
+                    case .preview:
+                        MarkdownPreviewView(markdown: model.editorDraft, fontSize: model.editorFontSize, language: model.language)
+                    case .split:
+                        WorkbenchSplit("editor.markdown.split", axis: .vertical, initial: 440, minimum: 220, otherMinimum: 220) {
+                            inlineEditor
+                        } second: {
+                            MarkdownPreviewView(markdown: model.editorDraft, fontSize: model.editorFontSize, language: model.language)
+                        }
+                    }
+                } else if FileLanguageResolver.isTabular(path: model.selectedFile) && structuredPreviewActive {
+                    TabularFilePreviewView(
+                        text: model.editorDraft,
+                        isTSV: resolvedLang == "tsv",
+                        language: model.language
+                    )
+                } else if FileLanguageResolver.isSVG(path: model.selectedFile) && structuredPreviewActive {
+                    ImageFilePreviewView(path: model.selectedFile, language: model.language)
+                } else {
+                    inlineEditor
+                }
             } else if model.selectedFile.isEmpty {
                 emptyEditorState
             } else {
@@ -877,6 +906,26 @@ struct WorkbenchView: View {
                 }
             }
             Spacer(minLength: 8)
+            if model.shouldUseInlineEditor && model.diffContent.isEmpty && !model.selectedFile.isEmpty {
+                if FileLanguageResolver.isMarkdown(path: model.selectedFile) {
+                    HStack(spacing: 1) {
+                        richModePill(Copy.t("源码", "Source", language: model.language), active: markdownViewMode == .source) { markdownViewMode = .source }
+                        richModePill(Copy.t("分屏", "Split", language: model.language), active: markdownViewMode == .split) { markdownViewMode = .split }
+                        richModePill(Copy.t("预览", "Preview", language: model.language), active: markdownViewMode == .preview) { markdownViewMode = .preview }
+                    }
+                    .padding(2)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .padding(.trailing, 4)
+                } else if FileLanguageResolver.isTabular(path: model.selectedFile) || FileLanguageResolver.isSVG(path: model.selectedFile) {
+                    HStack(spacing: 1) {
+                        richModePill(Copy.t("源码", "Source", language: model.language), active: !structuredPreviewActive) { structuredPreviewActive = false }
+                        richModePill(Copy.t("预览", "Preview", language: model.language), active: structuredPreviewActive) { structuredPreviewActive = true }
+                    }
+                    .padding(2)
+                    .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .padding(.trailing, 4)
+                }
+            }
             if showEditorSearch && canSearchPreview {
                 let searchTextSource: String? = model.shouldUseInlineEditor ? model.editorDraft : (model.filePreviewDocument?.kind == .empty ? "" : searchableDocument?.text)
                 let canNavigate = model.shouldUseInlineEditor || searchableDocument != nil
@@ -994,16 +1043,20 @@ struct WorkbenchView: View {
     private var statusBar: some View {
         HStack(spacing: 10) {
             if !model.selectedFile.isEmpty {
-                Text("UTF-8")
-                if !fileLanguageLabel.isEmpty {
-                    Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
+                if model.shouldUseInlineEditor || model.filePreviewDocument?.kind == .text {
+                    Text(model.filePreviewDocument?.encoding.rawValue ?? "UTF-8")
+                    if !fileLanguageLabel.isEmpty {
+                        Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
+                        Text(fileLanguageLabel)
+                    }
+                } else if !fileLanguageLabel.isEmpty {
                     Text(fileLanguageLabel)
                 }
                 if model.shouldUseInlineEditor && model.diffContent.isEmpty {
                     Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
                     Text(EditorIndentStyle.detect(
                         text: model.fileContent,
-                        language: URL(fileURLWithPath: model.selectedFile).pathExtension.lowercased()
+                        language: FileLanguageResolver.resolve(path: model.selectedFile)
                     ).statusLabel)
                 }
             }
@@ -1140,11 +1193,23 @@ struct WorkbenchView: View {
         }
     }
 
+    private func richModePill(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10.5, weight: active ? .medium : .regular))
+                .foregroundStyle(active ? .primary : .secondary)
+                .padding(.horizontal, 7)
+                .frame(height: 18)
+                .background(active ? WorkbenchChrome.activeTabSurface : Color.clear, in: RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
     private var fileLanguageLabel: String {
         guard !model.selectedFile.isEmpty else { return "" }
-        switch URL(fileURLWithPath: model.selectedFile).pathExtension.lowercased() {
+        switch FileLanguageResolver.resolve(path: model.selectedFile) {
         case "swift": return "Swift"
-        case "js": return "JavaScript"
+        case "js", "mjs", "cjs": return "JavaScript"
         case "ts", "tsx": return "TypeScript"
         case "jsx": return "JSX"
         case "py": return "Python"
@@ -1152,10 +1217,10 @@ struct WorkbenchView: View {
         case "rs": return "Rust"
         case "java": return "Java"
         case "php": return "PHP"
-        case "json": return "JSON"
+        case "json", "jsonc": return "JSON"
         case "yaml", "yml": return "YAML"
         case "md": return "Markdown"
-        case "sh", "zsh": return "Shell"
+        case "sh", "bash", "zsh": return "Shell"
         case "sql": return "SQL"
         case "xml", "plist": return "XML"
         case "html", "xhtml": return "HTML"
@@ -1165,7 +1230,17 @@ struct WorkbenchView: View {
         case "vue": return "Vue"
         case "kt", "kts": return "Kotlin"
         case "toml": return "TOML"
-        case "properties", "conf", "ini", "env": return "Config"
+        case "markdown", "mdown", "mkd": return "Markdown"
+        case "svg": return "SVG"
+        case "svelte": return "Svelte"
+        case "csv": return "CSV"
+        case "tsv": return "TSV"
+        case "pdf": return "PDF"
+        case "dockerfile": return "Dockerfile"
+        case "makefile": return "Makefile"
+        case "gitignore": return "Gitignore"
+        case "env": return "Env"
+        case "properties", "conf", "ini": return "Config"
         default: return URL(fileURLWithPath: model.selectedFile).pathExtension.uppercased()
         }
     }

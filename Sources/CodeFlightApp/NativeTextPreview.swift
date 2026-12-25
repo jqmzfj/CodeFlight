@@ -258,7 +258,22 @@ struct CodePreview: View {
             else if let preview {
                 switch preview.kind {
                 case .empty: message("doc", text("空文件", "Empty file"))
-                case .binary: message("doc.zipper", text("此文件不支持文本预览", "Text preview is unavailable for this file"))
+                case .image: ImageFilePreviewView(path: file, language: appLanguage)
+                case .pdf: PDFFilePreviewView(path: file)
+                case .quickLook: QuickLookFilePreviewView(path: file, language: appLanguage)
+                case .binary:
+                    VStack(spacing: 12) {
+                        Image(systemName: "doc.zipper").font(.system(size: 28, weight: .light)).foregroundStyle(.tertiary)
+                        Text(text("此二进制文件不支持文本编辑", "This binary file cannot be edited as text")).font(.system(size: 12)).foregroundStyle(.secondary)
+                        HStack(spacing: 8) {
+                            Button(text("用默认应用打开", "Open Externally")) {
+                                NSWorkspace.shared.open(URL(fileURLWithPath: file))
+                            }.controlSize(.small)
+                            Button(text("在 Finder 中显示", "Reveal in Finder")) {
+                                NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: file)])
+                            }.controlSize(.small)
+                        }
+                    }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .unreadable(let error):
                     VStack(spacing: 12) {
                         message("exclamationmark.triangle", text("无法读取文件", "Cannot read file"), detail: error)
@@ -274,7 +289,7 @@ struct CodePreview: View {
                                 }.font(.system(size: 11)).foregroundStyle(.secondary).padding(.horizontal, 12).padding(.vertical, 7)
                                 Divider()
                             }
-                            NativeTextSurface(document: prepared, language: URL(fileURLWithPath: file).pathExtension.lowercased(), search: search, navigation: navigation?.file == file ? navigation : nil)
+                            NativeTextSurface(document: prepared, language: FileLanguageResolver.resolve(path: file), search: search, navigation: navigation?.file == file ? navigation : nil)
                                 .id(file)
                         }
                     } else { loading }

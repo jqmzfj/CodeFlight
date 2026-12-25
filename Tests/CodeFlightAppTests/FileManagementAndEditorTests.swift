@@ -389,4 +389,58 @@ final class FileManagementAndEditorTests: XCTestCase {
         tv.undo(nil)
         XCTAssertEqual(tv.string, "func calculateTotal() {\n    calc\n}")
     }
+
+    @MainActor
+    func testFileLanguageResolverEncodingMarkdownAndTabularParsers() throws {
+        // 1. Extensionless & dotfile language resolution
+        XCTAssertEqual(FileLanguageResolver.resolve(path: "/repo/Dockerfile"), "dockerfile")
+        XCTAssertEqual(FileLanguageResolver.resolve(path: "/repo/Dockerfile.prod"), "dockerfile")
+        XCTAssertEqual(FileLanguageResolver.resolve(path: "/repo/Makefile"), "makefile")
+        XCTAssertEqual(FileLanguageResolver.resolve(path: "/repo/.env.local"), "env")
+        XCTAssertEqual(FileLanguageResolver.resolve(path: "/repo/.gitignore"), "gitignore")
+        XCTAssertTrue(FileLanguageResolver.isMarkdown(path: "/repo/README.md"))
+        XCTAssertTrue(FileLanguageResolver.isTabular(path: "/repo/data.csv"))
+        XCTAssertTrue(FileLanguageResolver.isSVG(path: "/repo/logo.svg"))
+
+        // 2. GB18030 legacy Chinese decoding
+        let gbEncoding = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        let gbData = try XCTUnwrap("中文编码测试".data(using: gbEncoding))
+        let decoded = FilePreviewReader.decodeText(gbData)
+        XCTAssertEqual(decoded.encoding, .gb18030)
+        XCTAssertEqual(decoded.text, "中文编码测试")
+
+        // 3. Markdown block parser
+        let md = """
+        # 标题
+        > 引用内容
+        - [x] 已完成
+        ```swift
+        let x = 1
+        ```
+        | 列A | 列B |
+        | --- | --- |
+        | 1 | 2 |
+        ---
+        """
+        let blocks = MarkdownBlockParser.parse(md)
+        XCTAssertEqual(blocks.count, 6)
+        XCTAssertEqual(blocks[0], .heading(level: 1, text: "标题"))
+        XCTAssertEqual(blocks[1], .blockquote("引用内容"))
+        XCTAssertEqual(blocks[2], .listItem(marker: "☑", text: "已完成", indent: 0))
+        XCTAssertEqual(blocks[3], .codeBlock(language: "swift", code: "let x = 1"))
+        XCTAssertEqual(blocks[4], .table(headers: ["列A", "列B"], rows: [["1", "2"]]))
+        XCTAssertEqual(blocks[5], .divider)
+
+        // 4. CSV parser with quoted commas
+        let csv = "name,note\n\"Alice\",\"hello, world\"\nBob,ok\n"
+        let table = TabularDataParser.parse(csv, delimiter: ",")
+        XCTAssertEqual(table.headers, ["name", "note"])
+        XCTAssertEqual(table.rows.count, 2)
+        XCTAssertEqual(table.rows[0], ["Alice", "hello, world"])
+
+        // 5. Lowercase SQL highlighting
+        let sqlStyled = SyntaxHighlighter.attributed("select id from users where id = 1", language: "sql")
+        let selectColor = sqlStyled.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+        XCTAssertEqual(selectColor, SyntaxPalette.keyword)
+    }
 }
