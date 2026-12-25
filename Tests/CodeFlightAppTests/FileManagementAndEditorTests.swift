@@ -1,3 +1,5 @@
+import AppKit
+import SwiftUI
 import XCTest
 @testable import CodeFlightApp
 
@@ -99,5 +101,85 @@ final class FileManagementAndEditorTests: XCTestCase {
         // Close other tabs keeping B
         model.closeOtherOpenFiles(keeping: fileB.path)
         XCTAssertEqual(model.openFiles, [fileB.path])
+    }
+
+    @MainActor
+    func testRealAppKitWindowOpenFileLoadsDraftAcceptsTypingAndAutoSavesToDisk() async throws {
+        _ = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codeflight-real-editor-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = try FileManagementService.createFile(named: "Demo.swift", inDirectory: dir, initialContent: "let value = 1\n")
+
+        let model = WorkbenchModel(restoringSession: false)
+        let project = Project(name: "demo", path: dir.path)
+        model.projects = [project]
+        model.selectedProjectID = project.id
+
+        // Open file asynchronously through the real production code path
+        model.openFilePath(file.path)
+        for _ in 0..<100 {
+            if model.filePreviewDocument != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        // Verify Bug 1 is fixed: editorDraft MUST be populated with file contents
+        XCTAssertTrue(model.shouldUseInlineEditor)
+        XCTAssertEqual(model.fileContent, "let value = 1\n")
+        XCTAssertEqual(model.editorDraft, "let value = 1\n")
+        XCTAssertFalse(model.hasUnsavedEdits)
+
+        // Mount real CodeEditorSurface in an NSWindow and simulate real user typing
+        let surface = CodeEditorSurface(
+            file: model.selectedFile,
+            text: Binding(
+                get: { model.editorDraft },
+                set: { model.updateEditorDraft($0, debounceNanoseconds: 80_000_000) }
+            ),
+            fontSize: 13,
+            language: "swift",
+            search: "",
+            navigation: nil,
+            onTextChange: { _ in },
+            onSave: { _ = model.flushAutoSave(scheduleGitRefresh: false) }
+        )
+        let host = NSHostingView(rootView: surface)
+        host.frame = NSRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+
+        func findTextView(in view: NSView) -> EditorTextView? {
+            if let tv = view as? EditorTextView { return tv }
+            for sub in view.subviews {
+                if let found = findTextView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let textView = try XCTUnwrap(findTextView(in: host))
+        XCTAssertTrue(textView.isEditable)
+        XCTAssertGreaterThanOrEqual(textView.frame.width, 600)
+        XCTAssertGreaterThanOrEqual(textView.frame.height, 400)
+        XCTAssertEqual(textView.string, "let value = 1\n")
+
+        // Focus and type real text via NSTextView.insertText
+        XCTAssertTrue(window.makeFirstResponder(textView))
+        textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+        textView.insertText("let added = 2\n", replacementRange: textView.selectedRange())
+
+        XCTAssertEqual(model.editorDraft, "let value = 1\nlet added = 2\n")
+
+        // Wait for debounced auto-save to flush to disk
+        for _ in 0..<50 {
+            if (try? String(contentsOf: file, encoding: .utf8)) == "let value = 1\nlet added = 2\n" { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let value = 1\nlet added = 2\n")
+        XCTAssertFalse(model.hasUnsavedEdits)
     }
 }

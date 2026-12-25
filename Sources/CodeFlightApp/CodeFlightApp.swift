@@ -1484,10 +1484,11 @@ final class WorkbenchModel: ObservableObject {
             if let cached = await PreviewCache.shared.value(for: path) {
                 guard !Task.isCancelled, selectedFile == path else { return }
                 PreviewTrace.shared?.didRead(file: path)
+                let shouldKeepUserDraft = keepContent && hasUnsavedEdits
                 filePreviewDocument = cached
                 loadedFileRevision = FileRevision.read(path)
                 if fileContent != cached.text { fileContent = cached.text }
-                if !hasUnsavedEdits { editorDraft = cached.text }
+                if !shouldKeepUserDraft { editorDraft = cached.text }
                 return
             }
             let preview = await Task.detached(priority: .userInitiated) {
@@ -1498,10 +1499,11 @@ final class WorkbenchModel: ObservableObject {
             await PreviewCache.shared.insert(preview.0, for: path, revision: preview.1)
             guard !Task.isCancelled, selectedFile == path else { return }
             PreviewTrace.shared?.didRead(file: path)
+            let shouldKeepUserDraft = keepContent && hasUnsavedEdits
             filePreviewDocument = preview.0
             loadedFileRevision = preview.1
             if fileContent != preview.0.text { fileContent = preview.0.text }
-            if !hasUnsavedEdits { editorDraft = preview.0.text }
+            if !shouldKeepUserDraft { editorDraft = preview.0.text }
         }
     }
 

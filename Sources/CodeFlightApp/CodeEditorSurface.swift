@@ -20,7 +20,7 @@ struct CodeEditorSurface: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> CodeEditorContainer {
-        let scroll = NSScrollView()
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 640, height: 480))
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         scroll.autohidesScrollers = true
@@ -29,7 +29,15 @@ struct CodeEditorSurface: NSViewRepresentable {
         scroll.backgroundColor = WorkbenchChrome.editorColor
         scroll.contentView.postsBoundsChangedNotifications = true
 
-        let textView = EditorTextView()
+        let storage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        storage.addLayoutManager(layoutManager)
+        let textContainer = NSTextContainer(size: NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+        textContainer.widthTracksTextView = false
+        textContainer.heightTracksTextView = false
+        layoutManager.addTextContainer(textContainer)
+
+        let textView = EditorTextView(frame: NSRect(x: 0, y: 0, width: 640, height: 480), textContainer: textContainer)
         textView.delegate = context.coordinator
         textView.onSave = onSave
         textView.isEditable = true
@@ -50,17 +58,16 @@ struct CodeEditorSurface: NSViewRepresentable {
         textView.insertionPointColor = .controlAccentColor
         textView.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
         textView.textContainerInset = NSSize(width: 10, height: 10)
+        textView.minSize = NSSize(width: 640, height: 480)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.isHorizontallyResizable = true
         textView.isVerticallyResizable = true
-        textView.autoresizingMask = [.width]
-        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textView.textContainer?.widthTracksTextView = false
-        textView.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.autoresizingMask = [.width, .height]
 
         scroll.documentView = textView
 
         let gutter = EditorGutterView(textView: textView, scrollView: scroll)
-        let container = CodeEditorContainer(gutter: gutter, scroll: scroll)
+        let container = CodeEditorContainer(gutter: gutter, scroll: scroll, textView: textView)
 
         context.coordinator.attach(textView: textView, scrollView: scroll, gutter: gutter)
         context.coordinator.loadInitialContent(text, fontSize: fontSize, language: language, search: search)
@@ -318,10 +325,12 @@ struct CodeEditorSurface: NSViewRepresentable {
 final class CodeEditorContainer: NSView {
     let gutter: EditorGutterView
     let scroll: NSScrollView
+    let textView: EditorTextView
 
-    init(gutter: EditorGutterView, scroll: NSScrollView) {
+    init(gutter: EditorGutterView, scroll: NSScrollView, textView: EditorTextView) {
         self.gutter = gutter
         self.scroll = scroll
+        self.textView = textView
         super.init(frame: .zero)
         addSubview(gutter)
         addSubview(scroll)
@@ -334,6 +343,21 @@ final class CodeEditorContainer: NSView {
         let gutterWidth = gutter.preferredWidth
         gutter.frame = NSRect(x: 0, y: 0, width: gutterWidth, height: bounds.height)
         scroll.frame = NSRect(x: gutterWidth, y: 0, width: max(0, bounds.width - gutterWidth), height: bounds.height)
+        let contentSize = scroll.contentSize
+        if contentSize.width > 0 && contentSize.height > 0 {
+            textView.minSize = contentSize
+            let targetWidth = max(textView.frame.width, contentSize.width)
+            let targetHeight = max(textView.frame.height, contentSize.height)
+            if abs(textView.frame.width - targetWidth) > 0.5 || abs(textView.frame.height - targetHeight) > 0.5 {
+                textView.setFrameSize(NSSize(width: targetWidth, height: targetHeight))
+            }
+        }
+        gutter.needsDisplay = true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        super.mouseDown(with: event)
+        window?.makeFirstResponder(textView)
     }
 }
 
