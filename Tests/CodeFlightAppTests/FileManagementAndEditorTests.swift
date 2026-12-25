@@ -232,4 +232,161 @@ final class FileManagementAndEditorTests: XCTestCase {
         XCTAssertEqual(textView.string, "let value = 1\n")
         XCTAssertEqual(model.editorDraft, "let value = 1\n")
     }
+
+    func testSmartEditingIndentDetectionNewlineMultiLineTabAndLineActions() {
+        // 1. Auto-detect indent style
+        let twoSpaceTS = "function f() {\n  const x = 1\n  if (x) {\n    return x\n  }\n}\n"
+        XCTAssertEqual(EditorIndentStyle.detect(text: twoSpaceTS, language: "ts"), .spaces(2))
+        let fourSpaceSwift = "func f() {\n    let x = 1\n}\n"
+        XCTAssertEqual(EditorIndentStyle.detect(text: fourSpaceSwift, language: "swift"), .spaces(4))
+        let tabGo = "func f() {\n\treturn\n}\n"
+        XCTAssertEqual(EditorIndentStyle.detect(text: tabGo, language: "go"), .tabs(4))
+
+        // 2. IDEA 3-line split inside `{|}`
+        let braceSource = "    func demo() {}"
+        let cursorInsideBrace = (braceSource as NSString).length - 1
+        let split = EditorSmartEditing.smartNewline(
+            in: braceSource,
+            selection: NSRange(location: cursorInsideBrace, length: 0),
+            indentStyle: .spaces(4)
+        )
+        let afterSplit = (braceSource as NSString).replacingCharacters(in: split.replaceRange, with: split.replacement)
+        XCTAssertEqual(afterSplit, "    func demo() {\n        \n    }")
+        XCTAssertEqual(split.newSelection.location, (braceSource as NSString).length - 1 + 1 + 8)
+
+        // 3. Multi-line Tab & Shift+Tab
+        let multi = "let a = 1\nlet b = 2\n"
+        let tabEdit = EditorSmartEditing.smartTab(
+            in: multi,
+            selection: NSRange(location: 0, length: (multi as NSString).length),
+            indentStyle: .spaces(2)
+        )
+        let indented = (multi as NSString).replacingCharacters(in: tabEdit.replaceRange, with: tabEdit.replacement)
+        XCTAssertEqual(indented, "  let a = 1\n  let b = 2\n")
+
+        let backtabEdit = EditorSmartEditing.smartBacktab(
+            in: indented,
+            selection: tabEdit.newSelection,
+            indentStyle: .spaces(2)
+        )
+        XCTAssertNotNil(backtabEdit)
+        let dedented = (indented as NSString).replacingCharacters(in: backtabEdit!.replaceRange, with: backtabEdit!.replacement)
+        XCTAssertEqual(dedented, multi)
+
+        // 4. Smart Backspace on leading spaces and empty pair
+        let leading = "        "
+        let bsSpaces = EditorSmartEditing.smartBackspace(in: leading, selection: NSRange(location: 8, length: 0), indentStyle: .spaces(4))
+        XCTAssertEqual(bsSpaces?.replaceRange, NSRange(location: 4, length: 4))
+        let emptyPair = "foo()"
+        let bsPair = EditorSmartEditing.smartBackspace(in: emptyPair, selection: NSRange(location: 4, length: 0), indentStyle: .spaces(4))
+        XCTAssertEqual(bsPair?.replaceRange, NSRange(location: 3, length: 2))
+
+        // 5. Closing bracket auto-dedent
+        let dedentSrc = "    func f() {\n        "
+        let dedentBrace = EditorSmartEditing.smartTyping(
+            character: "}",
+            in: dedentSrc,
+            selection: NSRange(location: (dedentSrc as NSString).length, length: 0),
+            indentStyle: .spaces(4)
+        )
+        XCTAssertNotNil(dedentBrace)
+        let afterDedent = (dedentSrc as NSString).replacingCharacters(in: dedentBrace!.replaceRange, with: dedentBrace!.replacement)
+        XCTAssertEqual(afterDedent, "    func f() {\n    }")
+
+        // 6. Toggle line comment (Cmd+/)
+        let commentEdit = EditorSmartEditing.toggleLineComment(in: multi, selection: NSRange(location: 0, length: (multi as NSString).length), language: "swift")
+        let commented = (multi as NSString).replacingCharacters(in: commentEdit!.replaceRange, with: commentEdit!.replacement)
+        XCTAssertEqual(commented, "// let a = 1\n// let b = 2\n")
+        let uncommentEdit = EditorSmartEditing.toggleLineComment(in: commented, selection: commentEdit!.newSelection, language: "swift")
+        let uncommented = (commented as NSString).replacingCharacters(in: uncommentEdit!.replaceRange, with: uncommentEdit!.replacement)
+        XCTAssertEqual(uncommented, multi)
+
+        // 7. Duplicate line (Cmd+D) & Move lines (Opt+Shift+Up/Down)
+        let dup = EditorSmartEditing.duplicateLineOrSelection(in: "let a = 1\nlet b = 2", selection: NSRange(location: 4, length: 0))
+        let afterDup = ("let a = 1\nlet b = 2" as NSString).replacingCharacters(in: dup.replaceRange, with: dup.replacement)
+        XCTAssertEqual(afterDup, "let a = 1\nlet a = 1\nlet b = 2")
+
+        let moveDown = EditorSmartEditing.moveLines(in: "line1\nline2\nline3", selection: NSRange(location: 0, length: 0), direction: .down)
+        XCTAssertEqual(("line1\nline2\nline3" as NSString).replacingCharacters(in: moveDown!.replaceRange, with: moveDown!.replacement), "line2\nline1\nline3")
+    }
+
+    func testCompletionEngineSuggestsNearbyIdentifiersAndKeywords() {
+        let code = """
+        func calculateTotalAmount(orderItems: [Int]) -> Int {
+            let totalDiscount = 10
+            let calc
+        }
+        """
+        let cursor = (code as NSString).range(of: "let calc").location + 8
+        let suggestion = EditorCompletionEngine.suggest(in: code, cursorUTF16: cursor, language: "swift")
+        XCTAssertNotNil(suggestion)
+        XCTAssertEqual(suggestion?.items.first?.text, "calculateTotalAmount")
+        XCTAssertEqual(suggestion?.items.first?.kind, .identifier)
+
+        // Keyword completion
+        let kwCode = "ret"
+        let kwSuggestion = EditorCompletionEngine.suggest(in: kwCode, cursorUTF16: 3, language: "swift")
+        XCTAssertTrue(kwSuggestion?.items.contains(where: { $0.text == "return" && $0.kind == .keyword }) == true)
+    }
+
+    @MainActor
+    func testRealAppKitWindowSmartEnterCompletionPopupAndUndo() throws {
+        _ = NSApplication.shared
+
+        var text = "func calculateTotal() "
+        let surface = CodeEditorSurface(
+            file: "/tmp/SmartDemo.swift",
+            text: Binding(get: { text }, set: { text = $0 }),
+            fontSize: 13,
+            language: "swift",
+            search: "",
+            navigation: nil,
+            onTextChange: { _ in },
+            onSave: {}
+        )
+        let host = NSHostingView(rootView: surface)
+        host.frame = NSRect(x: 0, y: 0, width: 720, height: 480)
+        let window = NSWindow(contentRect: host.frame, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.orderFront(nil)
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded()
+
+        func findTextView(in view: NSView) -> EditorTextView? {
+            if let tv = view as? EditorTextView { return tv }
+            for sub in view.subviews {
+                if let found = findTextView(in: sub) { return found }
+            }
+            return nil
+        }
+
+        let tv = try XCTUnwrap(findTextView(in: host))
+        XCTAssertTrue(window.makeFirstResponder(tv))
+        tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0))
+
+        // Type `{` -> auto-closes to `{}` with cursor inside
+        tv.insertText("{", replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertEqual(tv.string, "func calculateTotal() {}")
+
+        // Press Enter inside `{|}` -> IDEA 3-line split with 4-space indent
+        tv.insertNewline(nil)
+        XCTAssertEqual(tv.string, "func calculateTotal() {\n    \n}")
+
+        // Type `calc` and trigger completion -> popup appears and Tab accepts `calculateTotal`
+        tv.insertText("calc", replacementRange: NSRange(location: NSNotFound, length: 0))
+        // Close the current run-loop undo group just like separate user keypresses do
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        tv.triggerCompletion(minPrefixLength: 2)
+        XCTAssertTrue(tv.isCompletionPopupVisible)
+
+        tv.insertTab(nil)
+        XCTAssertFalse(tv.isCompletionPopupVisible)
+        XCTAssertEqual(tv.string, "func calculateTotal() {\n    calculateTotal\n}")
+
+        // Undo completion in one step
+        RunLoop.current.run(until: Date().addingTimeInterval(0.01))
+        tv.undo(nil)
+        XCTAssertEqual(tv.string, "func calculateTotal() {\n    calc\n}")
+    }
 }

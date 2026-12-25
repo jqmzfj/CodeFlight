@@ -3029,10 +3029,10 @@ struct WorkbenchCommands: Commands {
         }
         CommandGroup(replacing: .undoRedo) {
             Button(Copy.t("撤销", "Undo", language: model.language)) {
-                NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+                NSApp.sendAction(#selector(EditorTextView.undo(_:)), to: nil, from: nil)
             }.keyboardShortcut("z", modifiers: .command)
             Button(Copy.t("重做", "Redo", language: model.language)) {
-                NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
+                NSApp.sendAction(#selector(EditorTextView.redo(_:)), to: nil, from: nil)
             }.keyboardShortcut("z", modifiers: [.command, .shift])
         }
         CommandGroup(replacing: .newItem) {

@@ -940,6 +940,13 @@ struct WorkbenchView: View {
                     Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
                     Text(fileLanguageLabel)
                 }
+                if model.shouldUseInlineEditor && model.diffContent.isEmpty {
+                    Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
+                    Text(EditorIndentStyle.detect(
+                        text: model.fileContent,
+                        language: URL(fileURLWithPath: model.selectedFile).pathExtension.lowercased()
+                    ).statusLabel)
+                }
             }
             if !model.gitLastResult.isEmpty {
                 if !model.selectedFile.isEmpty {

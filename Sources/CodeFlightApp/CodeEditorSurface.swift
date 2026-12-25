@@ -121,8 +121,11 @@ struct CodeEditorSurface: NSViewRepresentable {
                 forName: NSView.boundsDidChangeNotification,
                 object: scrollView.contentView,
                 queue: .main
-            ) { [weak gutter] _ in
-                Task { @MainActor in gutter?.needsDisplay = true }
+            ) { [weak gutter, weak textView] _ in
+                Task { @MainActor in
+                    gutter?.needsDisplay = true
+                    textView?.dismissCompletion()
+                }
             }
             frameObserver = NotificationCenter.default.addObserver(
                 forName: NSView.frameDidChangeNotification,
@@ -135,6 +138,7 @@ struct CodeEditorSurface: NSViewRepresentable {
 
         func detach() {
             highlightTask?.cancel()
+            textView?.dismissCompletion()
             if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
             if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
             boundsObserver = nil
@@ -147,6 +151,9 @@ struct CodeEditorSurface: NSViewRepresentable {
             currentFontSize = fontSize
             currentLanguage = language
             currentSearch = search
+            textView.editorLanguage = language
+            textView.indentStyle = EditorIndentStyle.detect(text: text, language: language)
+            textView.dismissCompletion()
             applyBaseTypingAttributes(to: textView, fontSize: fontSize)
             textView.string = text
             textView.undoManager?.removeAllActions()
@@ -179,6 +186,9 @@ struct CodeEditorSurface: NSViewRepresentable {
 
             if fileChanged {
                 isUpdatingFromView = false
+                textView.editorLanguage = language
+                textView.indentStyle = EditorIndentStyle.detect(text: text, language: language)
+                textView.dismissCompletion()
                 textView.string = text
                 textView.undoManager?.removeAllActions()
                 applyHighlighting(to: textView, language: language, search: search, fontSize: fontSize)
@@ -457,17 +467,233 @@ final class EditorGutterView: NSView {
 
 final class EditorTextView: NSTextView {
     var onSave: (() -> Void)?
+    var editorLanguage: String = ""
+    var indentStyle: EditorIndentStyle = .spaces(4)
+
+    private let completionPopup = EditorCompletionPopup()
+    private var completionReplaceRange: NSRange?
+    private var completionTask: Task<Void, Never>?
+
+    var isCompletionPopupVisible: Bool {
+        completionPopup.isVisible
+    }
+
+    override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {
+        super.init(frame: frameRect, textContainer: container)
+        completionPopup.onAccept = { [weak self] candidate in
+            self?.acceptCompletion(candidate)
+        }
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        completionPopup.onAccept = { [weak self] candidate in
+            self?.acceptCompletion(candidate)
+        }
+    }
+
+    @discardableResult
+    func applySmartEdit(_ edit: SmartEditResult, breakUndo: Bool = true) -> Bool {
+        if edit.replaceRange.length == 0 && edit.replacement.isEmpty {
+            setSelectedRange(edit.newSelection)
+            scrollRangeToVisible(edit.newSelection)
+            return true
+        }
+        if breakUndo {
+            breakUndoCoalescing()
+        }
+        guard shouldChangeText(in: edit.replaceRange, replacementString: edit.replacement) else {
+            return false
+        }
+        replaceCharacters(in: edit.replaceRange, with: edit.replacement)
+        didChangeText()
+        setSelectedRange(edit.newSelection)
+        scrollRangeToVisible(edit.newSelection)
+        return true
+    }
+
+    override func insertNewline(_ sender: Any?) {
+        if completionPopup.isVisible, let chosen = completionPopup.selectedCandidate {
+            acceptCompletion(chosen)
+            return
+        }
+        dismissCompletion()
+        let edit = EditorSmartEditing.smartNewline(in: string, selection: selectedRange(), indentStyle: indentStyle)
+        applySmartEdit(edit)
+    }
 
     override func insertTab(_ sender: Any?) {
-        insertText("    ", replacementRange: selectedRange())
+        if completionPopup.isVisible, let chosen = completionPopup.selectedCandidate {
+            acceptCompletion(chosen)
+            return
+        }
+        dismissCompletion()
+        let edit = EditorSmartEditing.smartTab(in: string, selection: selectedRange(), indentStyle: indentStyle)
+        applySmartEdit(edit)
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        dismissCompletion()
+        if let edit = EditorSmartEditing.smartBacktab(in: string, selection: selectedRange(), indentStyle: indentStyle) {
+            applySmartEdit(edit)
+        }
+    }
+
+    override func deleteBackward(_ sender: Any?) {
+        if let edit = EditorSmartEditing.smartBackspace(in: string, selection: selectedRange(), indentStyle: indentStyle) {
+            applySmartEdit(edit)
+        } else {
+            super.deleteBackward(sender)
+        }
+        if completionPopup.isVisible {
+            triggerCompletion(minPrefixLength: 2)
+        }
+    }
+
+    override func insertText(_ insertString: Any, replacementRange: NSRange) {
+        let plain = (insertString as? String) ?? (insertString as? NSAttributedString)?.string ?? ""
+        if !hasMarkedText(),
+           replacementRange.location == NSNotFound,
+           plain.count == 1,
+           let edit = EditorSmartEditing.smartTyping(character: plain, in: string, selection: selectedRange(), indentStyle: indentStyle) {
+            dismissCompletion()
+            applySmartEdit(edit)
+            return
+        }
+
+        super.insertText(insertString, replacementRange: replacementRange)
+
+        guard !hasMarkedText() else {
+            dismissCompletion()
+            return
+        }
+        if plain.count == 1, let ch = plain.first, (ch.isLetter || ch.isNumber || ch == "_" || ch == "$" || ch == "-") {
+            scheduleCompletionRefresh()
+        } else {
+            dismissCompletion()
+        }
+    }
+
+    override func moveUp(_ sender: Any?) {
+        if completionPopup.isVisible {
+            completionPopup.moveSelection(delta: -1)
+            return
+        }
+        super.moveUp(sender)
+    }
+
+    override func moveDown(_ sender: Any?) {
+        if completionPopup.isVisible {
+            completionPopup.moveSelection(delta: 1)
+            return
+        }
+        super.moveDown(sender)
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if completionPopup.isVisible {
+            dismissCompletion()
+            return
+        }
+        super.cancelOperation(sender)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        dismissCompletion()
+        super.mouseDown(with: event)
+    }
+
+    override func resignFirstResponder() -> Bool {
+        dismissCompletion()
+        return super.resignFirstResponder()
+    }
+
+    func toggleLineComment() {
+        dismissCompletion()
+        if let edit = EditorSmartEditing.toggleLineComment(in: string, selection: selectedRange(), language: editorLanguage) {
+            applySmartEdit(edit)
+        }
+    }
+
+    func duplicateLineOrSelection() {
+        dismissCompletion()
+        let edit = EditorSmartEditing.duplicateLineOrSelection(in: string, selection: selectedRange())
+        applySmartEdit(edit)
+    }
+
+    func moveSelectedLines(_ direction: EditorSmartEditing.MoveDirection) {
+        dismissCompletion()
+        if let edit = EditorSmartEditing.moveLines(in: string, selection: selectedRange(), direction: direction) {
+            applySmartEdit(edit)
+        }
+    }
+
+    func triggerCompletion(minPrefixLength: Int = 2) {
+        completionTask?.cancel()
+        guard isEditable,
+              !hasMarkedText(),
+              selectedRange().length == 0,
+              let window else {
+            dismissCompletion()
+            return
+        }
+        let cursor = selectedRange().location
+        guard let result = EditorCompletionEngine.suggest(
+            in: string,
+            cursorUTF16: cursor,
+            language: editorLanguage,
+            minPrefixLength: minPrefixLength
+        ) else {
+            dismissCompletion()
+            return
+        }
+        completionReplaceRange = result.range
+        let anchorRect = firstRect(forCharacterRange: result.range, actualRange: nil)
+        completionPopup.show(candidates: result.items, anchorRectInScreen: anchorRect, parentWindow: window)
+    }
+
+    func dismissCompletion() {
+        completionTask?.cancel()
+        completionReplaceRange = nil
+        completionPopup.dismiss()
+    }
+
+    private func scheduleCompletionRefresh() {
+        completionTask?.cancel()
+        completionTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 65_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.triggerCompletion(minPrefixLength: 2)
+        }
+    }
+
+    private func acceptCompletion(_ candidate: CompletionCandidate) {
+        guard let replaceRange = completionReplaceRange else {
+            dismissCompletion()
+            return
+        }
+        let nsLen = (string as NSString).length
+        guard replaceRange.location >= 0 && NSMaxRange(replaceRange) <= nsLen else {
+            dismissCompletion()
+            return
+        }
+        let edit = SmartEditResult(
+            replaceRange: replaceRange,
+            replacement: candidate.text,
+            newSelection: NSRange(location: replaceRange.location + candidate.text.utf16.count, length: 0)
+        )
+        dismissCompletion()
+        applySmartEdit(edit)
     }
 
     @objc func undo(_ sender: Any?) {
+        dismissCompletion()
         guard let undoManager, undoManager.canUndo else { return }
         undoManager.undo()
     }
 
     @objc func redo(_ sender: Any?) {
+        dismissCompletion()
         guard let undoManager, undoManager.canRedo else { return }
         undoManager.redo()
     }
@@ -496,6 +722,26 @@ final class EditorTextView: NSTextView {
             }
             if flags == [.command, .shift], key == "z" {
                 redo(nil)
+                return true
+            }
+            if flags == .command, key == "/" {
+                toggleLineComment()
+                return true
+            }
+            if flags == .command, key == "d" {
+                duplicateLineOrSelection()
+                return true
+            }
+            if flags == [.option, .shift], event.keyCode == 126 {
+                moveSelectedLines(.up)
+                return true
+            }
+            if flags == [.option, .shift], event.keyCode == 125 {
+                moveSelectedLines(.down)
+                return true
+            }
+            if flags == .control, event.charactersIgnoringModifiers == " " {
+                triggerCompletion(minPrefixLength: 1)
                 return true
             }
         }
