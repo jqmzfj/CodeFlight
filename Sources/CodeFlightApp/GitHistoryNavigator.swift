@@ -575,6 +575,32 @@ struct GitHistoryNavigator: View {
             Spacer(minLength: 0)
 
             if current {
+                if let behind = model.gitTracking?.behind, behind > 0 {
+                    HStack(spacing: 1) {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 8, weight: .bold))
+                        Text("\(behind)")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    }
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
+                    .help(text("远程有 \(behind) 个新提交可拉取", "\(behind) incoming commits to pull"))
+                }
+                if let ahead = model.gitTracking?.ahead, ahead > 0 {
+                    HStack(spacing: 1) {
+                        Image(systemName: "arrow.up")
+                            .font(.system(size: 8, weight: .bold))
+                        Text("\(ahead)")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Color.accentColor.opacity(0.14), in: Capsule())
+                    .help(text("领先远程 \(ahead) 个提交可推送", "\(ahead) outgoing commits to push"))
+                }
                 Image(systemName: "checkmark")
                     .foregroundStyle(Color.accentColor)
                     .font(.system(size: 9, weight: .semibold))

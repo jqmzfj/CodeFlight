@@ -234,11 +234,22 @@ struct GitChangesPanel: View {
             Button {
                 model.gitAction(.pull)
             } label: {
-                Image(systemName: "arrow.down.left").font(.system(size: 11))
+                HStack(spacing: 2) {
+                    Image(systemName: "arrow.down.left").font(.system(size: 11))
+                    if let behind = model.gitTracking?.behind, behind > 0 {
+                        Text("\(behind)")
+                            .font(.system(size: 9, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundStyle(.orange)
+                    }
+                }
+                .padding(.horizontal, (model.gitTracking?.behind ?? 0) > 0 ? 3 : 0)
             }
             .buttonStyle(WorkbenchIconButtonStyle())
             .disabled(model.isGitBusy || !model.isGitRepository)
-            .help(text("更新 / 拉取 (Pull) ⌘T", "Update / Pull ⌘T"))
+            .help((model.gitTracking?.behind ?? 0) > 0
+                  ? text("更新 / 拉取 (Pull) ⌘T（远程有 \(model.gitTracking?.behind ?? 0) 个新提交）", "Update / Pull ⌘T (\(model.gitTracking?.behind ?? 0) incoming commits)")
+                  : text("更新 / 拉取 (Pull) ⌘T", "Update / Pull ⌘T"))
 
             Menu {
                 Toggle(text("按目录分组", "Group by directory"), isOn: $groupByDirectory)

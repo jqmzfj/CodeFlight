@@ -104,4 +104,36 @@ final class GitBranchTrackingTests: XCTestCase {
             XCTAssertNil(unknown.tracking.behind)
         }
     }
+
+    @MainActor
+    func testGitFeedbackBannerReportsIncomingFetchAndAheadCommit() {
+        let incomingTracking = GitBranchTracking(upstream: "origin/main", ahead: 1, behind: 3, gone: false, detached: false, unborn: false)
+        let fetchIncoming = WorkbenchModel.buildGitFeedbackBanner(
+            label: "action.fetch",
+            operationTitle: "提取",
+            tracking: incomingTracking,
+            language: .chinese
+        )
+        XCTAssertTrue(fetchIncoming.hasIncoming)
+        XCTAssertTrue(fetchIncoming.message.contains("3"))
+
+        let upToDateTracking = GitBranchTracking(upstream: "origin/main", ahead: 0, behind: 0, gone: false, detached: false, unborn: false)
+        let fetchClean = WorkbenchModel.buildGitFeedbackBanner(
+            label: "action.fetch",
+            operationTitle: "提取",
+            tracking: upToDateTracking,
+            language: .chinese
+        )
+        XCTAssertFalse(fetchClean.hasIncoming)
+        XCTAssertTrue(fetchClean.message.contains("最新"))
+
+        let commitAhead = WorkbenchModel.buildGitFeedbackBanner(
+            label: "commit",
+            operationTitle: "提交",
+            tracking: incomingTracking,
+            language: .chinese
+        )
+        XCTAssertFalse(commitAhead.hasIncoming)
+        XCTAssertTrue(commitAhead.message.contains("1"))
+    }
 }

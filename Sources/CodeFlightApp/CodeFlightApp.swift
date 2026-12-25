@@ -58,6 +58,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 }
 
+struct GitFeedbackBanner: Equatable {
+    let message: String
+    let hasIncoming: Bool
+}
+
 @MainActor
 final class WorkbenchModel: ObservableObject {
     let terminals = WorkbenchTerminals()
@@ -168,7 +173,10 @@ final class WorkbenchModel: ObservableObject {
     @Published var gitOperationState: GitOperationState?
     @Published var gitSyncKind: GitSyncKind?
     @Published private(set) var gitBusyProjects = Set<UUID>()
+    @Published private(set) var gitBusyTitles: [UUID: String] = [:]
+    @Published var gitFeedbackBanner: GitFeedbackBanner?
     var isGitBusy: Bool { selectedProjectID.map { gitBusyProjects.contains($0) } ?? false }
+    var activeGitOperationTitle: String? { selectedProjectID.flatMap { gitBusyTitles[$0] } }
     @Published var gitStatusError: String?
     @Published var gitBranch = ""
     @Published var gitTracking: GitBranchTracking?
@@ -548,12 +556,19 @@ final class WorkbenchModel: ObservableObject {
         }
     }
 
+    private var gitFeedbackTask: Task<Void, Never>?
+
     private func runGitOperation(_ project: Project, label: String = #function, refreshAll: Bool = true, onSuccess: (@MainActor () -> Void)? = nil, presentError: Bool = true, completion: (@MainActor (CommandResult) -> Void)? = nil, operation: @escaping @MainActor () async -> CommandResult) {
         guard !gitBusyProjects.contains(project.id) else { return }
+        let operationTitle = GitConsoleTitle.title(label, language: language)
         gitBusyProjects.insert(project.id)
-        let entryID = beginGitConsoleEntry(projectID: project.id, title: GitConsoleTitle.title(label, language: language))
+        gitBusyTitles[project.id] = operationTitle
+        let entryID = beginGitConsoleEntry(projectID: project.id, title: operationTitle)
         Task {
-            defer { gitBusyProjects.remove(project.id) }
+            defer {
+                gitBusyProjects.remove(project.id)
+                gitBusyTitles.removeValue(forKey: project.id)
+            }
             let rawResult = await operation()
             let result = CommandResult(output: GitDiagnosticRedactor.redact(rawResult.output), status: rawResult.status, truncated: rawResult.truncated)
             finishGitConsoleEntry(entryID, projectID: project.id, result: result, presentError: presentError)
@@ -564,10 +579,69 @@ final class WorkbenchModel: ObservableObject {
                 await refreshGitStatus(project)
             }
             if selectedProjectID == project.id {
-                if result.status == 0 { onSuccess?() }
+                if result.status == 0 {
+                    onSuccess?()
+                    showGitCompletionFeedback(label: label, operationTitle: operationTitle)
+                }
             }
             completion?(result)
         }
+    }
+
+    func showGitCompletionFeedback(label: String, operationTitle: String) {
+        let banner = Self.buildGitFeedbackBanner(label: label, operationTitle: operationTitle, tracking: gitTracking, language: language)
+        gitFeedbackBanner = banner
+        gitFeedbackTask?.cancel()
+        gitFeedbackTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 4_500_000_000)
+            guard !Task.isCancelled, let self else { return }
+            self.gitFeedbackBanner = nil
+        }
+    }
+
+    static func buildGitFeedbackBanner(label: String, operationTitle: String, tracking: GitBranchTracking?, language: AppLanguage) -> GitFeedbackBanner {
+        let behind = tracking?.behind ?? 0
+        let ahead = tracking?.ahead ?? 0
+        if label == "action.fetch" || label == "sync.fetch" {
+            if behind > 0 {
+                return GitFeedbackBanner(
+                    message: Copy.t("提取完成 · 远程有 \(behind) 个新提交可拉取", "Fetch complete · \(behind) incoming commits", language: language),
+                    hasIncoming: true
+                )
+            }
+            return GitFeedbackBanner(
+                message: Copy.t("提取完成 · 已是最新", "Fetch complete · Up to date", language: language),
+                hasIncoming: false
+            )
+        }
+        if label.localizedCaseInsensitiveContains("commit") {
+            if ahead > 0 {
+                return GitFeedbackBanner(
+                    message: Copy.t("提交完成 · 领先远程 \(ahead) 个提交", "Committed · \(ahead) ahead", language: language),
+                    hasIncoming: false
+                )
+            }
+            return GitFeedbackBanner(
+                message: Copy.t("提交完成", "Committed", language: language),
+                hasIncoming: false
+            )
+        }
+        if label == "action.pull" || label == "sync.pull" {
+            return GitFeedbackBanner(
+                message: Copy.t("更新 / 拉取完成", "Update complete", language: language),
+                hasIncoming: false
+            )
+        }
+        if label == "action.push" || label == "sync.push" {
+            return GitFeedbackBanner(
+                message: Copy.t("推送完成", "Push complete", language: language),
+                hasIncoming: false
+            )
+        }
+        return GitFeedbackBanner(
+            message: Copy.t("\(operationTitle)完成", "\(operationTitle) complete", language: language),
+            hasIncoming: false
+        )
     }
 
     func refreshGitStatus(_ project: Project) async {

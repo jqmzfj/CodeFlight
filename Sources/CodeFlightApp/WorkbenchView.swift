@@ -471,10 +471,27 @@ struct WorkbenchView: View {
     }
 
     private var toolRail: some View {
-        VStack(spacing: 0) {
+        let uncommittedCount = model.isGitRepository ? model.gitChanges.count : 0
+        let incomingCount = model.isGitRepository ? (model.gitTracking?.behind ?? 0) : 0
+        let outgoingCount = model.isGitRepository ? (model.gitTracking?.ahead ?? 0) : 0
+
+        return VStack(spacing: 0) {
             VStack(spacing: 4) {
                 Button { if topPanel == .files { sidebarVisible.toggle() } else { topPanel = .files; sidebarVisible = true } } label: { WorkbenchRailIcon(kind: .files) }.buttonStyle(RailButtonStyle(active: topPanel == .files && sidebarVisible)).accessibilityLabel(Copy.t("项目文件 ⌘1", "Project ⌘1", language: model.language)).help(Copy.t("项目文件 ⌘1", "Project ⌘1", language: model.language))
-                Button { if topPanel == .git { sidebarVisible.toggle() } else { topPanel = .git; sidebarVisible = true } } label: { WorkbenchRailIcon(kind: .commit) }.buttonStyle(RailButtonStyle(active: topPanel == .git && sidebarVisible)).accessibilityLabel(Copy.t("提交 ⌘0", "Commit ⌘0", language: model.language)).help(Copy.t("提交 ⌘0", "Commit ⌘0", language: model.language))
+                Button { if topPanel == .git { sidebarVisible.toggle() } else { topPanel = .git; sidebarVisible = true } } label: {
+                    WorkbenchRailIcon(kind: .commit)
+                        .overlay(alignment: .topTrailing) {
+                            if uncommittedCount > 0 {
+                                railCountBadge(count: uncommittedCount, color: Color.accentColor)
+                                    .offset(x: 4, y: -3)
+                            }
+                        }
+                }
+                .buttonStyle(RailButtonStyle(active: topPanel == .git && sidebarVisible))
+                .accessibilityLabel(Copy.t("提交 ⌘0", "Commit ⌘0", language: model.language))
+                .help(uncommittedCount > 0
+                      ? Copy.t("提交 ⌘0（\(uncommittedCount) 个未提交更改）", "Commit ⌘0 (\(uncommittedCount) uncommitted changes)", language: model.language)
+                      : Copy.t("提交 ⌘0", "Commit ⌘0", language: model.language))
             }
             Spacer(minLength: 16)
             VStack(spacing: 4) {
@@ -484,6 +501,29 @@ struct WorkbenchView: View {
                             .buttonStyle(RailButtonStyle(active: bottomTool == tool && bottomToolExpanded))
                             .accessibilityLabel(Copy.t("终端 ⌘2", "Terminal ⌘2", language: model.language)).help(Copy.t("终端 ⌘2", "Terminal ⌘2", language: model.language))
                             .disabled(model.selectedProjectID == nil)
+                    } else if tool == .gitTree {
+                        Button { selectBottomTool(tool) } label: {
+                            WorkbenchRailIcon(kind: .init(tool))
+                                .overlay(alignment: .topTrailing) {
+                                    if incomingCount > 0 {
+                                        railCountBadge(count: incomingCount, color: .orange)
+                                            .offset(x: 4, y: -3)
+                                    } else if outgoingCount > 0 {
+                                        Circle()
+                                            .fill(Color.accentColor)
+                                            .frame(width: 6, height: 6)
+                                            .offset(x: 2, y: -1)
+                                    }
+                                }
+                        }
+                        .buttonStyle(RailButtonStyle(active: bottomTool == tool && bottomToolExpanded))
+                        .accessibilityLabel(bottomToolName(tool))
+                        .help(incomingCount > 0
+                              ? Copy.t("Git ⌘9（远程有 \(incomingCount) 个新提交可拉取）", "Git ⌘9 (\(incomingCount) incoming commits)", language: model.language)
+                              : outgoingCount > 0
+                                ? Copy.t("Git ⌘9（领先远程 \(outgoingCount) 个提交）", "Git ⌘9 (\(outgoingCount) ahead)", language: model.language)
+                                : bottomToolName(tool))
+                        .disabled(model.selectedProjectID == nil)
                     } else {
                         Button { selectBottomTool(tool) } label: { WorkbenchRailIcon(kind: .init(tool)) }.buttonStyle(RailButtonStyle(active: bottomTool == tool && bottomToolExpanded)).accessibilityLabel(bottomToolName(tool)).help(bottomToolName(tool)).disabled(model.selectedProjectID == nil)
                     }
@@ -499,6 +539,16 @@ struct WorkbenchView: View {
         .padding(.vertical, 8)
         .frame(width: toolRailWidth)
         .background(WorkbenchChrome.bar)
+    }
+
+    private func railCountBadge(count: Int, color: Color) -> some View {
+        Text(count > 99 ? "99+" : "\(count)")
+            .font(.system(size: 8.5, weight: .bold))
+            .monospacedDigit()
+            .foregroundStyle(.white)
+            .padding(.horizontal, count > 9 ? 3.5 : 4)
+            .frame(minWidth: 14, minHeight: 13)
+            .background(color, in: Capsule())
     }
 
     private func preferredToolHeight(_ tool: BottomTool) -> CGFloat {
@@ -948,7 +998,50 @@ struct WorkbenchView: View {
                     ).statusLabel)
                 }
             }
-            if !model.gitLastResult.isEmpty {
+            if let activeOp = model.activeGitOperationTitle {
+                if !model.selectedFile.isEmpty {
+                    Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
+                }
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .progressViewStyle(.linear)
+                        .controlSize(.small)
+                        .frame(width: 68)
+                    Text(Copy.t("正在\(activeOp)…", "\(activeOp)…", language: model.language))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                }
+                .help(Copy.t("正在执行 Git 操作：\(activeOp)", "Running Git task: \(activeOp)", language: model.language))
+            } else if let banner = model.gitFeedbackBanner {
+                if !model.selectedFile.isEmpty {
+                    Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
+                }
+                Button {
+                    if banner.hasIncoming {
+                        model.gitAction(.pull)
+                    } else {
+                        showGitOperations = true
+                        revealBottomTool(.gitTree)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: banner.hasIncoming ? "arrow.down.left.circle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 10))
+                            .foregroundStyle(banner.hasIncoming ? Color.orange : Color.green)
+                        Text(banner.message)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 1.5)
+                    .background((banner.hasIncoming ? Color.orange : Color.green).opacity(0.12), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(banner.hasIncoming
+                      ? Copy.t("点击拉取远程更新 (⌘T)", "Click to pull remote updates (⌘T)", language: model.language)
+                      : Copy.t("点击查看 Git 控制台", "Click to open Git console", language: model.language))
+            } else if !model.gitLastResult.isEmpty {
                 if !model.selectedFile.isEmpty {
                     Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
                 }
