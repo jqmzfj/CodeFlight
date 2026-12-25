@@ -31,7 +31,7 @@ enum WorkbenchChrome {
     static let subtleDivider = Color(nsColor: dynamicAlpha("subtleDivider", light: (0, 0, 0, 0.065), dark: (1, 1, 1, 0.065)))
     static let paneBorder = Color(nsColor: dynamicAlpha("paneBorder", light: (0, 0, 0, 0.095), dark: (1, 1, 1, 0.095)))
     static let paneInset: CGFloat = 1
-    static let paneCornerRadius: CGFloat = 8
+    static let paneCornerRadius: CGFloat = 9
     static let selectedSurface = Color.accentColor.opacity(0.12)
     static let selectedBorder = Color(nsColor: .controlAccentColor).opacity(0.28)
     static let rowHeight: CGFloat = 28

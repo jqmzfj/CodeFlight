@@ -412,16 +412,18 @@ struct WorkbenchView: View {
     }
 
     private var projectTabs: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 4) {
             GeometryReader { geometry in
                 let count = max(1, model.projects.count)
-                let usable = max(0, geometry.size.width)
-                let equalWidth = usable / CGFloat(count)
-                let tabWidth = max(132, equalWidth)
+                let spacing: CGFloat = 4
+                let horizontalPadding: CGFloat = 6
+                let usable = max(0, geometry.size.width - horizontalPadding * 2)
+                let equalWidth = (usable - CGFloat(count - 1) * spacing) / CGFloat(count)
+                let tabWidth = max(136, equalWidth)
 
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 0) {
+                        HStack(spacing: spacing) {
                             ForEach(Array(model.projects.enumerated()), id: \.element.id) { index, project in
                                 let isActive = model.selectedProjectID == project.id
                                 let nextIsActive = index + 1 < model.projects.count && model.selectedProjectID == model.projects[index + 1].id
@@ -455,6 +457,7 @@ struct WorkbenchView: View {
                                 .id(project.id)
                             }
                         }
+                        .padding(.horizontal, horizontalPadding)
                         .frame(minWidth: geometry.size.width, alignment: .leading)
                     }
                     .onAppear { if let id = model.selectedProjectID { proxy.scrollTo(id, anchor: .center) } }
@@ -463,16 +466,14 @@ struct WorkbenchView: View {
                     }
                 }
             }
-            .frame(height: 29)
-
-            Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 15)
+            .frame(height: 28)
 
             Button { model.addProject() } label: {
                 Image(systemName: "plus")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 11, weight: .semibold))
             }
-            .buttonStyle(WorkbenchIconButtonStyle(size: 24, cornerRadius: 5))
-            .padding(.horizontal, 5)
+            .buttonStyle(WorkbenchIconButtonStyle(size: 26, cornerRadius: 7))
+            .padding(.trailing, 8)
             .accessibilityLabel(Copy.t("添加项目", "Add project", language: model.language))
             .help(Copy.t("添加项目", "Add project", language: model.language))
             .contextMenu {
@@ -480,11 +481,8 @@ struct WorkbenchView: View {
                 Button(Copy.t("克隆仓库…", "Clone repository…", language: model.language)) { model.showCloneSheet = true }
             }
         }
-        .frame(height: 29)
-        .background(WorkbenchChrome.raised)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
-        }
+        .frame(height: 34)
+        .background(WorkbenchChrome.bar)
     }
 
     private var toolRail: some View {
@@ -1208,26 +1206,25 @@ struct ProjectTab: View {
                 .padding(.trailing, 5)
             }
         }
-        .frame(height: 29)
-        .background(active ? WorkbenchChrome.activeTabSurface : (hovering ? Color.primary.opacity(0.04) : .clear))
+        .frame(height: 28)
+        .background(active ? WorkbenchChrome.activeTabSurface : (hovering ? Color.primary.opacity(0.05) : .clear),
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            if active {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
+            }
+        }
+        .shadow(color: active ? .black.opacity(0.04) : .clear, radius: 1.5, y: 0.5)
         .overlay(alignment: .trailing) {
             if showTrailingDivider && !hovering {
                 Rectangle()
                     .fill(WorkbenchChrome.quietSeparator)
-                    .frame(width: 1, height: 15)
+                    .frame(width: 1, height: 14)
+                    .offset(x: 2)
             }
         }
-        .overlay(alignment: .leading) {
-            if active {
-                Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1)
-            }
-        }
-        .overlay(alignment: .trailing) {
-            if active {
-                Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1)
-            }
-        }
-        .contentShape(Rectangle())
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture { onSelect() }
         .help(project.path)
         .contextMenu {
