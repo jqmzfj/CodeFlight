@@ -395,28 +395,12 @@ struct GitHistoryPanel: View {
                             }
                         }
                     } label: {
-                        HStack(spacing: 3) {
-                            Text("\(text("分支", "Branch")): \(scopeTitle)")
-                                .lineLimit(1).truncationMode(.middle)
-                            if historyScope != "HEAD" {
-                                Button {
-                                    historyScope = "HEAD"
-                                } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 8))
-                                }
-                                .buttonStyle(.plain)
-                            } else {
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 7))
-                            }
+                        filterLabel(title: text("分支", "Branch"), value: scopeTitle, active: historyScope != "HEAD") {
+                            historyScope = "HEAD"
                         }
-                        .font(.system(size: 11))
-                        .foregroundStyle(historyScope == "HEAD" ? .secondary : Color.accentColor)
-                        .padding(.horizontal, 6).padding(.vertical, 3)
-                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
                     .help(text("按分支筛选提交历史", "Filter commits by branch or scope"))
 
@@ -449,6 +433,7 @@ struct GitHistoryPanel: View {
                         }
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
                     .help(text("按作者筛选提交历史", "Filter commits by author"))
                     .accessibilityLabel(text("按作者筛选提交历史", "Filter commits by author"))
@@ -468,6 +453,7 @@ struct GitHistoryPanel: View {
                         }
                     }
                     .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
                     .fixedSize()
                     .help(text("按日期筛选提交历史", "Filter commits by date"))
                     .accessibilityLabel(text("按日期筛选提交历史", "Filter commits by date"))
@@ -559,10 +545,10 @@ struct GitHistoryPanel: View {
     /// the remaining space, just like the Git log in JetBrains IDEs.
     private var commitHistoryTable: some View {
         GeometryReader { proxy in
-            let authorWidth: CGFloat = 90
-            let hashWidth: CGFloat = 92
-            let dateWidth: CGFloat = 104
-            let commitWidth = max(260, proxy.size.width - authorWidth - hashWidth - dateWidth - 16)
+            let authorWidth: CGFloat = 88
+            let hashWidth: CGFloat = 76
+            let dateWidth: CGFloat = 124
+            let commitWidth = max(240, proxy.size.width - authorWidth - hashWidth - dateWidth - 16)
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
                     Text(text("提交", "Commit"))
@@ -659,10 +645,15 @@ struct GitHistoryPanel: View {
             Text(String(commit.hash.prefix(8)))
                 .font(.system(size: 10, design: .monospaced))
                 .frame(width: hashWidth, alignment: .leading)
-            Text(String(commit.date.prefix(10)))
+            let formattedDate = GitDateFormatter.compact(commit.date, language: model.language)
+            let fullDate = GitDateFormatter.full(commit.date)
+            Text(formattedDate)
                 .font(.system(size: 10))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .frame(width: dateWidth, alignment: .leading)
+                .help(fullDate)
         }
         .foregroundStyle(.primary)
         .padding(.horizontal, 8)
@@ -672,8 +663,8 @@ struct GitHistoryPanel: View {
         .contextMenu { commitActions(commit) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
-        .accessibilityLabel("\(commit.subject), \(commit.author), \(String(commit.hash.prefix(8))), \(String(commit.date.prefix(10)))")
-        .help(commit.subject)
+        .accessibilityLabel("\(commit.subject), \(commit.author), \(String(commit.hash.prefix(8))), \(GitDateFormatter.compact(commit.date, language: model.language))")
+        .help("\(commit.subject)\n\(commit.author) · \(GitDateFormatter.full(commit.date))")
     }
 
     private var scopeTitle: String {

@@ -77,7 +77,7 @@ extension GitService {
         let refExists = await CommandRunner.run(command: "git rev-parse --verify --quiet \(Shell.quote(remoteRef))", cwd: path).status == 0
         let range = refExists ? "\(Shell.quote(remoteRef))..HEAD" : "HEAD"
         let result = await CommandRunner.run(
-            command: "git log -n \(limit) --date=short --format=%H%x1f%s%x1f%an%x1f%ad \(range)",
+            command: "git log -n \(limit) --date=iso-strict --format=%H%x1f%s%x1f%an%x1f%ad \(range)",
             cwd: path
         )
         guard result.status == 0 else { return ([], !refExists) }
@@ -335,10 +335,11 @@ struct GitSyncSheet: View {
                                             .font(.system(size: 10))
                                             .foregroundStyle(.secondary)
                                             .lineLimit(1)
-                                        Text(commit.date)
+                                        Text(GitDateFormatter.compact(commit.date, language: model.language))
                                             .font(.system(size: 10))
                                             .monospacedDigit()
                                             .foregroundStyle(.tertiary)
+                                            .help(GitDateFormatter.full(commit.date))
                                     }
                                     .padding(.horizontal, 8)
                                     .padding(.vertical, 5)

@@ -75,4 +75,28 @@ final class GitHistoryFilterTests: XCTestCase {
         XCTAssertEqual(GitHistoryDateFilter.day(filter.customStart, calendar: calendar), "2026-10-01")
         XCTAssertEqual(GitHistoryDateFilter.day(filter.customEnd, calendar: calendar), "2026-10-03")
     }
+
+    func testGitDateFormatterShowsTimeForTodayYesterdayAndOlderCommits() {
+        let now = date("2026-12-25 13:15")
+        XCTAssertEqual(
+            GitDateFormatter.compact("2026-12-25T09:05:30+08:00", language: .chinese, now: now, calendar: calendar),
+            "今天 09:05"
+        )
+        XCTAssertEqual(
+            GitDateFormatter.compact("2026-12-25T09:05:30+08:00", language: .english, now: now, calendar: calendar),
+            "Today 09:05"
+        )
+        XCTAssertEqual(
+            GitDateFormatter.compact("2026-12-24T22:40:12+08:00", language: .chinese, now: now, calendar: calendar),
+            "昨天 22:40"
+        )
+        XCTAssertEqual(
+            GitDateFormatter.compact("2026-12-09T15:30:22+08:00", language: .chinese, now: now, calendar: calendar),
+            "2026/12/09 15:30"
+        )
+        XCTAssertEqual(
+            GitDateFormatter.full("2026-12-09T15:30:22+08:00", calendar: calendar),
+            "2026-12-09 15:30:22"
+        )
+    }
 }

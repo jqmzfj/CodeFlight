@@ -125,6 +125,7 @@ struct GitFileHistoryPanel: View {
                             Spacer(minLength: 8)
                             Text(entry.commit.author).foregroundStyle(.secondary).lineLimit(1).frame(width: 80, alignment: .leading)
                             Text(String(entry.commit.hash.prefix(8))).font(.system(size: 10, design: .monospaced)).foregroundStyle(.secondary)
+                            Text(GitDateFormatter.compact(entry.commit.date, language: model.language)).font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary).frame(width: 112, alignment: .trailing)
                         }.font(.system(size: 11)).frame(height: GitGraphCell.rowHeight).tag(entry.id).help(entry.commit.subject).contextMenu {
                             Button(text("复制完整哈希", "Copy full hash")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(entry.id, forType: .string) }
                         }

@@ -49,3 +49,45 @@ struct GitHistoryDateFilter: Equatable {
         customEnd = calendar.startOfDay(for: customEnd)
     }
 }
+
+/// JetBrains IDEA-style Git timestamp formatter:
+/// - Today:     "今天 13:15" / "Today 13:15"
+/// - Yesterday: "昨天 18:42" / "Yesterday 18:42"
+/// - Other:     "2026/12/09 15:30"
+enum GitDateFormatter {
+    private static func parse(_ raw: String) -> Date? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        if let date = iso.date(from: trimmed) { return date }
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = iso.date(from: trimmed) { return date }
+        let fallback = DateFormatter()
+        fallback.locale = Locale(identifier: "en_US_POSIX")
+        fallback.dateFormat = "yyyy-MM-dd HH:mm:ss Z"
+        return fallback.date(from: trimmed)
+    }
+
+    static func compact(_ raw: String, language: AppLanguage, now: Date = Date(), calendar: Calendar = .current) -> String {
+        guard let date = parse(raw) else { return String(raw.prefix(16)).replacingOccurrences(of: "T", with: " ") }
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+        let hhmm = String(format: "%02d:%02d", parts.hour ?? 0, parts.minute ?? 0)
+        if calendar.isDate(date, inSameDayAs: now) {
+            return Copy.t("今天 ", "Today ", language: language) + hhmm
+        }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+           calendar.isDate(date, inSameDayAs: yesterday) {
+            return Copy.t("昨天 ", "Yesterday ", language: language) + hhmm
+        }
+        return String(format: "%04d/%02d/%02d %@", parts.year ?? 1970, parts.month ?? 1, parts.day ?? 1, hhmm)
+    }
+
+    static func full(_ raw: String, calendar: Calendar = .current) -> String {
+        guard let date = parse(raw) else { return raw }
+        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
+        return String(format: "%04d-%02d-%02d %02d:%02d:%02d",
+                      parts.year ?? 1970, parts.month ?? 1, parts.day ?? 1,
+                      parts.hour ?? 0, parts.minute ?? 0, parts.second ?? 0)
+    }
+}
