@@ -126,4 +126,33 @@ final class ProjectTabTests: XCTestCase {
         // Activation after throttle window -> allowed
         XCTAssertTrue(model.refreshOnAppActivationIfNeeded(now: base.addingTimeInterval(3.0)))
     }
+
+    @MainActor
+    func testMoveProjectAndOpenFilesReorderAndPersist() {
+        let defaults = UserDefaults.standard
+        let recent = defaults.object(forKey: "recentProjectPaths")
+        defer {
+            if let recent { defaults.set(recent, forKey: "recentProjectPaths") } else { defaults.removeObject(forKey: "recentProjectPaths") }
+        }
+        let model = WorkbenchModel(restoringSession: false)
+        let prefix = "/nonexistent/codeflight-reorder-test/" + UUID().uuidString
+        let a = Project(name: "a", path: prefix + "/a")
+        let b = Project(name: "b", path: prefix + "/b")
+        let c = Project(name: "c", path: prefix + "/c")
+        model.projects = [a, b, c]
+
+        // Move a -> c (forward) => [b, c, a]
+        model.moveProject(from: a.id, to: c.id)
+        XCTAssertEqual(model.projects.map(\.name), ["b", "c", "a"])
+        XCTAssertEqual(defaults.stringArray(forKey: "recentProjectPaths"), [b.path, c.path, a.path])
+
+        // Move a -> b (backward) => [a, b, c]
+        model.moveProject(from: a.id, to: b.id)
+        XCTAssertEqual(model.projects.map(\.name), ["a", "b", "c"])
+
+        // File tab reordering
+        model.openFiles = ["/tmp/1.swift", "/tmp/2.swift", "/tmp/3.swift"]
+        model.moveOpenFile(from: "/tmp/3.swift", to: "/tmp/1.swift")
+        XCTAssertEqual(model.openFiles, ["/tmp/3.swift", "/tmp/1.swift", "/tmp/2.swift"])
+    }
 }

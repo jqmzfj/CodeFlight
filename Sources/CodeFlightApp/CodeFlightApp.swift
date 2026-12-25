@@ -952,6 +952,21 @@ final class WorkbenchModel: ObservableObject {
         selectProject(projects[nextIndex])
     }
 
+    func moveProject(from sourceID: UUID, to targetID: UUID) {
+        guard sourceID != targetID,
+              let fromIndex = projects.firstIndex(where: { $0.id == sourceID }),
+              let toIndex = projects.firstIndex(where: { $0.id == targetID }) else { return }
+        projects.move(fromOffsets: IndexSet(integer: fromIndex), toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex)
+        saveRecentProjects()
+    }
+
+    func moveOpenFile(from sourcePath: String, to targetPath: String) {
+        guard sourcePath != targetPath,
+              let fromIndex = openFiles.firstIndex(of: sourcePath),
+              let toIndex = openFiles.firstIndex(of: targetPath) else { return }
+        openFiles.move(fromOffsets: IndexSet(integer: fromIndex), toOffset: toIndex > fromIndex ? toIndex + 1 : toIndex)
+    }
+
     func addProject() {
         guard !showRunSettings, confirmSheetQuit == nil else { return }
         let panel = NSOpenPanel()

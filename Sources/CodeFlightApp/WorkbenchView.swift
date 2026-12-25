@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct WorkbenchView: View {
     @ObservedObject var model: WorkbenchModel
@@ -35,6 +36,8 @@ struct WorkbenchView: View {
     @FocusState private var editorSearchFocused: Bool
     @FocusState private var fileSearchFocused: Bool
     @State private var previewSnapshot: PreviewSearchSnapshot?
+    @State private var draggingProjectID: UUID?
+    @State private var draggingFilePath: String?
     private var searchableDocument: PreparedCodeDocument? {
         previewSnapshot?.document(file: model.selectedFile, source: model.fileContent)
     }
@@ -412,6 +415,20 @@ struct WorkbenchView: View {
                                     }
                                 )
                                 .frame(width: tabWidth)
+                                .opacity(draggingProjectID == project.id ? 0.45 : 1)
+                                .onDrag {
+                                    draggingProjectID = project.id
+                                    return NSItemProvider(object: project.id.uuidString as NSString)
+                                }
+                                .onDrop(of: [.text], delegate: ProjectTabDropDelegate(
+                                    targetID: project.id,
+                                    draggingID: $draggingProjectID,
+                                    onMove: { from, to in
+                                        withAnimation(.easeInOut(duration: 0.16)) {
+                                            model.moveProject(from: from, to: to)
+                                        }
+                                    }
+                                ))
                                 .id(project.id)
                             }
                         }
@@ -734,9 +751,23 @@ struct WorkbenchView: View {
                                 Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1)
                             }
                             .contentShape(Rectangle())
+                            .opacity(draggingFilePath == path ? 0.45 : 1)
                             .onTapGesture {
                                 if !isActive { model.openFilePath(path) }
                             }
+                            .onDrag {
+                                draggingFilePath = path
+                                return NSItemProvider(object: path as NSString)
+                            }
+                            .onDrop(of: [.text], delegate: FileTabDropDelegate(
+                                targetPath: path,
+                                draggingPath: $draggingFilePath,
+                                onMove: { from, to in
+                                    withAnimation(.easeInOut(duration: 0.16)) {
+                                        model.moveOpenFile(from: from, to: to)
+                                    }
+                                }
+                            ))
                             .help(relPath)
                             .contextMenu {
                                 Button(Copy.t("复制相对路径", "Copy Relative Path", language: model.language)) {
@@ -1064,6 +1095,46 @@ struct ProjectTab: View {
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: active)
         .animation(.easeOut(duration: 0.12), value: hovering)
+    }
+}
+
+struct ProjectTabDropDelegate: DropDelegate {
+    let targetID: UUID
+    @Binding var draggingID: UUID?
+    let onMove: (UUID, UUID) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let sourceID = draggingID, sourceID != targetID else { return }
+        onMove(sourceID, targetID)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingID = nil
+        return true
+    }
+}
+
+struct FileTabDropDelegate: DropDelegate {
+    let targetPath: String
+    @Binding var draggingPath: String?
+    let onMove: (String, String) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let sourcePath = draggingPath, sourcePath != targetPath else { return }
+        onMove(sourcePath, targetPath)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        draggingPath = nil
+        return true
     }
 }
 
