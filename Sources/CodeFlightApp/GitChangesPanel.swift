@@ -190,13 +190,13 @@ struct GitChangesPanel: View {
     }
 
     private var actionToolbar: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 2) {
             Button {
                 if let project = model.selectedProject { Task { await model.refreshProject(project) } }
             } label: {
                 Image(systemName: "arrow.clockwise").font(.system(size: 11))
             }
-            .buttonStyle(WorkbenchIconButtonStyle())
+            .buttonStyle(WorkbenchIconButtonStyle(size: 22, cornerRadius: 5))
             .help(text("刷新", "Refresh"))
 
             let selectedDiscardables = targets(.discard, selected: selection)
@@ -207,7 +207,7 @@ struct GitChangesPanel: View {
             } label: {
                 Image(systemName: "arrow.uturn.backward").font(.system(size: 11))
             }
-            .buttonStyle(WorkbenchIconButtonStyle())
+            .buttonStyle(WorkbenchIconButtonStyle(size: 22, cornerRadius: 5))
             .disabled(discardables.isEmpty || model.isGitBusy)
             .help(text("回滚所选或已勾选的工作区修改 ⌘⌥Z", "Rollback selected or checked working changes ⌘⌥Z"))
 
@@ -218,38 +218,38 @@ struct GitChangesPanel: View {
             } label: {
                 Image(systemName: "arrow.left.arrow.right").font(.system(size: 11))
             }
-            .buttonStyle(WorkbenchIconButtonStyle())
+            .buttonStyle(WorkbenchIconButtonStyle(size: 22, cornerRadius: 5))
             .disabled(selection.isEmpty)
             .help(text("显示差异", "Show diff"))
 
             Button {
-                model.gitAction(.fetch)
+                syncSelection()
             } label: {
-                GitFetchDashedIcon(color: (model.isGitBusy || !model.isGitRepository) ? .secondary.opacity(0.35) : .secondary, size: 12)
+                Image(systemName: "scope").font(.system(size: 11))
             }
-            .buttonStyle(WorkbenchIconButtonStyle())
-            .disabled(model.isGitBusy || !model.isGitRepository)
-            .help(text("提取远程更新 (Fetch)", "Fetch remote updates"))
+            .buttonStyle(WorkbenchIconButtonStyle(size: 22, cornerRadius: 5))
+            .help(text("定位当前文件", "Select current file"))
 
             Button {
-                model.gitAction(.pull)
+                groupByDirectory.toggle()
             } label: {
-                HStack(spacing: 2) {
-                    Image(systemName: "arrow.down.left").font(.system(size: 11))
-                    if let behind = model.gitTracking?.behind, behind > 0 {
-                        Text("\(behind)")
-                            .font(.system(size: 9, weight: .bold))
-                            .monospacedDigit()
-                            .foregroundStyle(.orange)
-                    }
-                }
-                .padding(.horizontal, (model.gitTracking?.behind ?? 0) > 0 ? 3 : 0)
+                Image(systemName: "folder").font(.system(size: 11))
             }
-            .buttonStyle(WorkbenchIconButtonStyle())
-            .disabled(model.isGitBusy || !model.isGitRepository)
-            .help((model.gitTracking?.behind ?? 0) > 0
-                  ? text("更新 / 拉取 (Pull) ⌘T（远程有 \(model.gitTracking?.behind ?? 0) 个新提交）", "Update / Pull ⌘T (\(model.gitTracking?.behind ?? 0) incoming commits)")
-                  : text("更新 / 拉取 (Pull) ⌘T", "Update / Pull ⌘T"))
+            .buttonStyle(WorkbenchIconButtonStyle(size: 22, cornerRadius: 5, tint: groupByDirectory ? Color.accentColor : nil))
+            .help(text("按目录分组", "Group by directory"))
+
+            Button {
+                showSearch.toggle()
+                if showSearch {
+                    DispatchQueue.main.async { searchFocused = true }
+                } else {
+                    search = ""
+                }
+            } label: {
+                Image(systemName: "magnifyingglass").font(.system(size: 11))
+            }
+            .buttonStyle(WorkbenchIconButtonStyle(size: 22, cornerRadius: 5, tint: (showSearch || !search.isEmpty) ? Color.accentColor : nil))
+            .help(text("筛选更改文件", "Filter changed files"))
 
             Menu {
                 Toggle(text("按目录分组", "Group by directory"), isOn: $groupByDirectory)
@@ -268,43 +268,17 @@ struct GitChangesPanel: View {
                     conflictsExpanded = false
                 }
             } label: {
-                Image(systemName: "eye").font(.system(size: 11))
+                Image(systemName: "eye")
+                    .font(.system(size: 11))
+                    .frame(width: 22, height: 22)
             }
             .menuStyle(.borderlessButton)
             .menuIndicator(.hidden)
             .foregroundStyle(.secondary)
+            .fixedSize()
             .help(text("查看选项", "View options"))
 
-            Button {
-                syncSelection()
-            } label: {
-                Image(systemName: "scope").font(.system(size: 11))
-            }
-            .buttonStyle(WorkbenchIconButtonStyle())
-            .help(text("定位当前文件", "Select current file"))
-
-            Button {
-                groupByDirectory.toggle()
-            } label: {
-                Image(systemName: "folder").font(.system(size: 11))
-            }
-            .buttonStyle(WorkbenchIconButtonStyle(tint: groupByDirectory ? Color.accentColor : nil))
-            .help(text("按目录分组", "Group by directory"))
-
-            Button {
-                showSearch.toggle()
-                if showSearch {
-                    DispatchQueue.main.async { searchFocused = true }
-                } else {
-                    search = ""
-                }
-            } label: {
-                Image(systemName: "magnifyingglass").font(.system(size: 11))
-            }
-            .buttonStyle(WorkbenchIconButtonStyle(tint: (showSearch || !search.isEmpty) ? Color.accentColor : nil))
-            .help(text("筛选更改文件", "Filter changed files"))
-
-            Spacer()
+            Spacer(minLength: 2)
 
             Button {
                 stagedExpanded = true
@@ -314,7 +288,7 @@ struct GitChangesPanel: View {
             } label: {
                 Image(systemName: "arrow.up.and.down").font(.system(size: 10.5))
             }
-            .buttonStyle(WorkbenchIconButtonStyle())
+            .buttonStyle(WorkbenchIconButtonStyle(size: 20, cornerRadius: 5))
             .help(text("全部展开", "Expand all"))
 
             Button {
@@ -325,10 +299,10 @@ struct GitChangesPanel: View {
             } label: {
                 Image(systemName: "arrow.down.and.line.horizontal.and.arrow.up").font(.system(size: 10.5))
             }
-            .buttonStyle(WorkbenchIconButtonStyle())
+            .buttonStyle(WorkbenchIconButtonStyle(size: 20, cornerRadius: 5))
             .help(text("全部折叠", "Collapse all"))
         }
-        .padding(.horizontal, 8)
+        .padding(.horizontal, 6)
         .frame(height: 28)
         .background(WorkbenchChrome.panel)
     }
@@ -530,7 +504,7 @@ struct GitChangesPanel: View {
                         onPerformAction: { perform($0, clicked: change, staged: isStaged) },
                         actionTitle: { actionTitle($0, clicked: change, staged: isStaged) }
                     )
-                    .padding(.leading, dir == "." ? 0 : 14)
+                    .padding(.leading, dir == "." ? 16 : 26)
                     .tag(GitChangeSelection(path: change.path, staged: isStaged))
                     .listRowSeparator(.hidden)
                 }
@@ -548,6 +522,7 @@ struct GitChangesPanel: View {
                     onPerformAction: { perform($0, clicked: change, staged: isStaged) },
                     actionTitle: { actionTitle($0, clicked: change, staged: isStaged) }
                 )
+                .padding(.leading, 16)
                 .tag(GitChangeSelection(path: change.path, staged: isStaged))
                 .listRowSeparator(.hidden)
             }
@@ -630,27 +605,6 @@ struct GitChangesPanel: View {
                 .buttonStyle(.plain)
                 .disabled(model.gitCommits.isEmpty || model.gitOperationState != nil || model.gitChanges.contains(where: \.isConflicted))
 
-                if !model.gitCommits.isEmpty {
-                    Menu {
-                        ForEach(Array(model.gitCommits.prefix(8))) { commit in
-                            Button(commit.subject) {
-                                model.commitMessage = commit.subject
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 2) {
-                            Text(text("上次提交", "Last commit"))
-                                .font(.system(size: 11))
-                                .foregroundStyle(Color.accentColor)
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 7))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                    }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
-                }
-
                 Menu {
                     Text(text("历史提交说明", "Recent commit messages"))
                     Divider()
@@ -668,42 +622,46 @@ struct GitChangesPanel: View {
                     }
                 } label: {
                     Image(systemName: "clock")
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .help(text("选择历史提交说明…", "Recent commit messages…"))
 
-                Spacer()
+                Spacer(minLength: 4)
 
                 let selectedCount = checkedChanges.count
-                Text("\(selectedCount)/\(model.gitChanges.count) \(text("已勾选", "selected"))")
+                Text("\(selectedCount)/\(model.gitChanges.count)")
                     .font(.system(size: 11, weight: .medium))
                     .monospacedDigit()
                     .foregroundStyle(selectedCount > 0 ? Color.accentColor : Color.secondary)
+                    .lineLimit(1)
+                    .help(text("已勾选 \(selectedCount) / 共 \(model.gitChanges.count) 个文件", "\(selectedCount) of \(model.gitChanges.count) files selected"))
             }
 
             ZStack(alignment: .topLeading) {
                 TextEditor(text: $model.commitMessage).font(.system(size: 12)).focused($messageFocused)
-                    .scrollContentBackground(.hidden).padding(4)
+                    .scrollContentBackground(.hidden).padding(5)
                 if model.commitMessage.isEmpty {
                     Text(text("输入本次修改的说明…", "Describe your changes…"))
-                        .font(.system(size: 11)).foregroundStyle(.tertiary).padding(.horizontal, 9).padding(.top, 8).allowsHitTesting(false)
+                        .font(.system(size: 11)).foregroundStyle(.tertiary).padding(.horizontal, 10).padding(.top, 9).allowsHitTesting(false)
                 }
             }
             .frame(maxHeight: .infinity)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 4))
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(messageFocused ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.12)))
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(messageFocused ? Color.accentColor.opacity(0.6) : Color.primary.opacity(0.11), lineWidth: 0.75))
 
             if model.gitChanges.contains(where: \.isConflicted) {
                 Text(text("请先解决冲突，再提交。", "Resolve conflicts before committing.")).font(.system(size: 10)).foregroundStyle(.orange)
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 let paths = checkedChanges.map(\.path)
                 let canAmendInline = isAmending && !model.isGitBusy && !model.gitCommits.isEmpty && model.gitOperationState == nil && !model.gitChanges.contains(where: \.isConflicted) && !model.commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                let commitEnabled = isAmending ? canAmendInline : canCommit
                 Button {
                     if isAmending {
                         model.amendInline(checkedPaths: paths, pushAfter: false) { succeeded in
@@ -718,14 +676,20 @@ struct GitChangesPanel: View {
                         }
                     }
                 } label: {
-                    Text(isAmending ? text("修正提交(T)", "Amend Commit(T)") : text("提交(T)", "Commit(T)"))
-                        .font(.system(size: 11))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
+                    Text(isAmending ? text("修正提交", "Amend") : text("提交", "Commit"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(commitEnabled ? Color.white : Color.secondary)
+                        .padding(.horizontal, 12)
+                        .frame(height: 25)
+                        .background(
+                            commitEnabled ? Color.accentColor : Color.primary.opacity(0.07),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(isAmending ? !canAmendInline : !canCommit)
+                .buttonStyle(.plain)
+                .disabled(!commitEnabled)
                 .keyboardShortcut(.return, modifiers: .command)
+                .help(text("提交已勾选更改 ⌘↩", "Commit checked changes ⌘↩"))
 
                 Button {
                     if isAmending {
@@ -741,15 +705,24 @@ struct GitChangesPanel: View {
                         }
                     }
                 } label: {
-                    Text(isAmending ? text("修正并推送(P)…", "Amend and Push(P)…") : text("提交并推送(P)…", "Commit and Push(P)…"))
-                        .font(.system(size: 11))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
+                    Text(isAmending ? text("修正并推送…", "Amend & Push…") : text("提交并推送…", "Commit & Push…"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(commitEnabled ? Color.primary : Color.secondary.opacity(0.7))
+                        .padding(.horizontal, 10)
+                        .frame(height: 25)
+                        .background(
+                            Color.primary.opacity(commitEnabled ? 0.065 : 0.035),
+                            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(commitEnabled ? 0.14 : 0.07), lineWidth: 0.5)
+                        )
                 }
-                .buttonStyle(.bordered)
-                .disabled(isAmending ? !canAmendInline : !canCommit)
+                .buttonStyle(.plain)
+                .disabled(!commitEnabled)
 
-                Spacer()
+                Spacer(minLength: 2)
 
                 Menu {
                     Button(text("修改最近一次提交…", "Amend last commit…")) { showAmendSheet = true }
@@ -759,8 +732,10 @@ struct GitChangesPanel: View {
                     Image(systemName: "gearshape")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .frame(width: 22, height: 22)
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
                 .fixedSize()
             }
             .padding(.top, 2)
@@ -1442,112 +1417,46 @@ struct GitChangeRowView: View {
     }
 }
 
-/// JetBrains-style compact file badges and language icons
+/// Crisp native SF Symbol semantic file icons matching the editor tab bar.
 struct GitFileIconView: View {
     let path: String
 
     var body: some View {
         let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
-        let filename = URL(fileURLWithPath: path).lastPathComponent
+        Image(systemName: symbolName(for: ext))
+            .font(.system(size: 11))
+            .foregroundStyle(symbolColor(for: ext))
+            .frame(width: 14, height: 14)
+    }
 
+    private func symbolName(for ext: String) -> String {
         switch ext {
-        case "php":
-            if filename.contains("Controller") || filename.contains("Service") || filename.contains("Model") || filename.contains("Repository") || filename.hasSuffix(".class.php") {
-                ZStack {
-                    Circle().fill(Color(red: 0.25, green: 0.52, blue: 0.95))
-                    Text("C").font(.system(size: 8, weight: .bold, design: .rounded)).foregroundStyle(.white)
-                }
-                .frame(width: 14, height: 14)
-            } else if filename.contains("Test") {
-                ZStack(alignment: .topTrailing) {
-                    Circle().fill(Color(red: 0.25, green: 0.52, blue: 0.95))
-                        .frame(width: 13, height: 13)
-                    Text("C").font(.system(size: 8, weight: .bold, design: .rounded)).foregroundStyle(.white)
-                    Circle().fill(Color.green).frame(width: 4, height: 4).offset(x: 2, y: -2)
-                }
-                .frame(width: 15, height: 14)
-            } else {
-                Text("php")
-                    .font(.system(size: 8, weight: .heavy, design: .monospaced))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 2.5)
-                    .padding(.vertical, 0.8)
-                    .background(Color(red: 0.46, green: 0.48, blue: 0.74), in: RoundedRectangle(cornerRadius: 3))
-            }
-        case "js":
-            Text("JS")
-                .font(.system(size: 8, weight: .heavy, design: .monospaced))
-                .foregroundStyle(Color(red: 0.15, green: 0.15, blue: 0.15))
-                .padding(.horizontal, 2.5)
-                .padding(.vertical, 0.8)
-                .background(Color(red: 0.96, green: 0.85, blue: 0.20), in: RoundedRectangle(cornerRadius: 3))
-        case "ts":
-            Text("TS")
-                .font(.system(size: 8, weight: .heavy, design: .monospaced))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 2.5)
-                .padding(.vertical, 0.8)
-                .background(Color(red: 0.18, green: 0.45, blue: 0.78), in: RoundedRectangle(cornerRadius: 3))
-        case "vue":
-            Text("V")
-                .font(.system(size: 8, weight: .heavy, design: .rounded))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 3)
-                .padding(.vertical, 0.5)
-                .background(Color(red: 0.25, green: 0.72, blue: 0.51), in: RoundedRectangle(cornerRadius: 3))
-        case "swift":
-            Image(systemName: "swift")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.orange)
-                .frame(width: 14, height: 14)
-        case "py":
-            Text("py")
-                .font(.system(size: 8, weight: .heavy, design: .monospaced))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 2.5)
-                .padding(.vertical, 0.8)
-                .background(Color(red: 0.22, green: 0.45, blue: 0.65), in: RoundedRectangle(cornerRadius: 3))
-        case "go":
-            Text("GO")
-                .font(.system(size: 8, weight: .heavy, design: .monospaced))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 2)
-                .padding(.vertical, 0.8)
-                .background(Color(red: 0.0, green: 0.65, blue: 0.85), in: RoundedRectangle(cornerRadius: 3))
-        case "json", "yaml", "yml":
-            Image(systemName: "curlybraces.square")
-                .font(.system(size: 11))
-                .foregroundStyle(Color(red: 0.95, green: 0.75, blue: 0.25))
-                .frame(width: 14, height: 14)
-        case "md", "markdown":
-            Image(systemName: "doc.richtext")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.blue.opacity(0.8))
-                .frame(width: 14, height: 14)
-        case "html":
-            Text("<>")
-                .font(.system(size: 8, weight: .heavy, design: .monospaced))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 2)
-                .padding(.vertical, 0.8)
-                .background(Color.orange, in: RoundedRectangle(cornerRadius: 3))
-        case "css", "scss", "less":
-            Text("#")
-                .font(.system(size: 8, weight: .heavy, design: .monospaced))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 3)
-                .padding(.vertical, 0.5)
-                .background(Color.cyan, in: RoundedRectangle(cornerRadius: 3))
-        case "sql":
-            Image(systemName: "cylinder.split.1x2")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.purple)
-                .frame(width: 14, height: 14)
-        default:
-            Image(systemName: "doc.text")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.secondary)
-                .frame(width: 14, height: 14)
+        case "swift": return "swift"
+        case "js", "mjs", "cjs", "ts", "tsx", "jsx", "vue", "svelte", "php", "java", "kt", "kts", "go", "py", "rs": return "curlybraces"
+        case "json", "jsonc", "yaml", "yml", "toml": return "curlybraces.square"
+        case "html", "xhtml", "xml", "svg", "plist": return "chevron.left.forwardslash.chevron.right"
+        case "css", "scss", "less": return "paintbrush"
+        case "md", "markdown": return "doc.richtext"
+        case "sql": return "cylinder.split.1x2"
+        case "sh", "bash", "zsh": return "terminal"
+        default: return "doc.text"
+        }
+    }
+
+    private func symbolColor(for ext: String) -> Color {
+        switch ext {
+        case "swift": return .orange
+        case "ts", "tsx": return .blue
+        case "js", "mjs", "cjs", "jsx": return .yellow
+        case "vue": return .green
+        case "php", "java", "kt", "kts": return .indigo
+        case "py", "go": return .teal
+        case "json", "jsonc", "yaml", "yml", "toml": return .purple
+        case "css", "scss", "less": return .cyan
+        case "html", "xml", "svg": return .orange
+        case "md", "markdown": return .blue.opacity(0.85)
+        case "sql": return .purple
+        default: return .secondary
         }
     }
 }

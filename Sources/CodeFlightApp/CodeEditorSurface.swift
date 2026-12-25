@@ -517,8 +517,7 @@ final class EditorTextView: NSTextView {
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         guard selectedRange().length == 0,
-              let layoutManager,
-              let textContainer else { return }
+              let layoutManager else { return }
         let ns = string as NSString
         let loc = min(selectedRange().location, ns.length)
         let lineRect: NSRect
