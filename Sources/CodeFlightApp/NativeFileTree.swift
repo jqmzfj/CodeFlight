@@ -394,6 +394,23 @@ private final class FileMenuAction: NSObject {
 final class FileOutlineView: NSOutlineView {
     var makeMenu: ((Int) -> NSMenu?)?
     var openSelection: (() -> Void)?
+    private let horizontalInset: CGFloat = 6
+
+    override func frameOfOutlineCell(atRow row: Int) -> NSRect {
+        var frame = super.frameOfOutlineCell(atRow: row)
+        if !frame.isEmpty {
+            frame.origin.x += horizontalInset
+        }
+        return frame
+    }
+
+    override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
+        var frame = super.frameOfCell(atColumn: column, row: row)
+        frame.origin.x += horizontalInset
+        frame.size.width = max(0, frame.size.width - horizontalInset * 2)
+        return frame
+    }
+
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = row(at: convert(event.locationInWindow, from: nil))
         return row >= 0 ? makeMenu?(row) : nil
@@ -410,7 +427,7 @@ private final class FileTreeRowView: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
         guard selectionHighlightStyle != .none else { return }
         let rect = bounds.insetBy(dx: 6, dy: 1)
-        let path = NSBezierPath(roundedRect: rect, xRadius: 6, yRadius: 6)
+        let path = NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7)
         if isEmphasized {
             NSColor.controlAccentColor.withAlphaComponent(0.14).setFill()
             path.fill()

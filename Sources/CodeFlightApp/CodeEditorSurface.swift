@@ -14,6 +14,7 @@ struct CodeEditorSurface: NSViewRepresentable {
     var navigation: FileSearchNavigation? = nil
     let onTextChange: (String) -> Void
     let onSave: () -> Void
+    var onCursorChange: ((Int, Int) -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -160,6 +161,7 @@ struct CodeEditorSurface: NSViewRepresentable {
             applyHighlighting(to: textView, language: language, search: search, fontSize: fontSize)
             gutter?.updateWidthIfNeeded()
             gutter?.needsDisplay = true
+            notifyCursorPosition(for: textView)
         }
 
         func sync(file: String, text: String, fontSize: CGFloat, language: String, search: String, navigation: FileSearchNavigation?, colorScheme: ColorScheme) {
@@ -223,6 +225,31 @@ struct CodeEditorSurface: NSViewRepresentable {
 
         func undoManager(for view: NSTextView) -> UndoManager? {
             editorUndoManager
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let tv = notification.object as? EditorTextView else { return }
+            notifyCursorPosition(for: tv)
+            gutter?.needsDisplay = true
+            tv.needsDisplay = true
+        }
+
+        private func notifyCursorPosition(for textView: NSTextView) {
+            guard let callback = parent.onCursorChange else { return }
+            let ns = textView.string as NSString
+            let loc = min(textView.selectedRange().location, ns.length)
+            var line = 1
+            var lastNewlineEnd = 0
+            var scan = 0
+            while scan < loc {
+                let nl = ns.range(of: "\n", options: [], range: NSRange(location: scan, length: loc - scan))
+                if nl.location == NSNotFound { break }
+                line += 1
+                lastNewlineEnd = NSMaxRange(nl)
+                scan = lastNewlineEnd
+            }
+            let column = (loc - lastNewlineEnd) + 1
+            callback(line, column)
         }
 
         func textDidChange(_ notification: Notification) {
@@ -429,6 +456,14 @@ final class EditorGutterView: NSView {
             .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .regular),
             .foregroundColor: NSColor.tertiaryLabelColor
         ]
+        let activeAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .medium),
+            .foregroundColor: NSColor.labelColor
+        ]
+        let activeLineLoc = min(textView.selectedRange().location, nsString.length)
+        let activeLineRange = nsString.length > 0
+            ? nsString.lineRange(for: NSRange(location: activeLineLoc, length: 0))
+            : NSRange(location: 0, length: 0)
 
         // Count lines before the visible range once
         var lineNumber = 1
@@ -442,7 +477,7 @@ final class EditorGutterView: NSView {
 
         var index = charRange.location
         if nsString.length == 0 {
-            drawLineNumber(1, y: textInset.height - visibleRect.minY, attrs: attrs)
+            drawLineNumber(1, y: textInset.height - visibleRect.minY, attrs: activeAttrs)
             return
         }
         while index < NSMaxRange(charRange) {
@@ -451,7 +486,8 @@ final class EditorGutterView: NSView {
             if lineGlyphRange.location < layoutManager.numberOfGlyphs {
                 let lineRect = layoutManager.lineFragmentRect(forGlyphAt: lineGlyphRange.location, effectiveRange: nil)
                 let y = lineRect.minY + textInset.height - visibleRect.minY + max(0, (lineRect.height - fontSize - 3) * 0.5)
-                drawLineNumber(lineNumber, y: y, attrs: attrs)
+                let isCurrentLine = lineRange.location == activeLineRange.location
+                drawLineNumber(lineNumber, y: y, attrs: isCurrentLine ? activeAttrs : attrs)
             }
             lineNumber += 1
             index = NSMaxRange(lineRange)
@@ -476,6 +512,33 @@ final class EditorTextView: NSTextView {
 
     var isCompletionPopupVisible: Bool {
         completionPopup.isVisible
+    }
+
+    override func drawBackground(in rect: NSRect) {
+        super.drawBackground(in: rect)
+        guard selectedRange().length == 0,
+              let layoutManager,
+              let textContainer else { return }
+        let ns = string as NSString
+        let loc = min(selectedRange().location, ns.length)
+        let lineRect: NSRect
+        if ns.length == 0 || (loc == ns.length && ns.hasSuffix("\n")) {
+            lineRect = layoutManager.extraLineFragmentRect
+        } else {
+            let safeChar = min(loc, max(0, ns.length - 1))
+            let glyphIndex = layoutManager.glyphIndexForCharacter(at: safeChar)
+            guard glyphIndex < layoutManager.numberOfGlyphs else { return }
+            lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil)
+        }
+        guard lineRect.height > 0 else { return }
+        let highlight = NSRect(
+            x: rect.minX,
+            y: lineRect.minY + textContainerOrigin.y,
+            width: max(rect.width, bounds.width),
+            height: lineRect.height
+        )
+        NSColor.labelColor.withAlphaComponent(0.032).setFill()
+        highlight.fill()
     }
 
     override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) {

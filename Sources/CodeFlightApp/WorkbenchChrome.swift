@@ -243,13 +243,13 @@ struct WorkbenchChipSurfaceModifier: ViewModifier {
         content
             .background(
                 Color.primary.opacity(hovering && isEnabled ? 0.085 : 0.045),
-                in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(Color.primary.opacity(hovering && isEnabled ? 0.16 : 0.09), lineWidth: 0.5)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .onHover { hovering = $0 }
             .animation(.easeOut(duration: 0.12), value: hovering)
     }

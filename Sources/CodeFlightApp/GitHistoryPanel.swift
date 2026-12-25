@@ -281,10 +281,10 @@ struct GitHistoryPanel: View {
         .padding(.horizontal, 7).padding(.vertical, 3.5)
         .background(
             active ? WorkbenchChrome.selectedSurface : Color.primary.opacity(0.045),
-            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 5, style: .continuous)
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .strokeBorder(active ? WorkbenchChrome.selectedBorder : Color.primary.opacity(0.08), lineWidth: 0.5)
         )
     }

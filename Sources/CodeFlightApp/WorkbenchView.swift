@@ -33,6 +33,8 @@ struct WorkbenchView: View {
     @State private var showEditorSearch = false
     @State private var editorSearch = ""
     @State private var editorNavigation: FileSearchNavigation?
+    @State private var editorCursorLine = 1
+    @State private var editorCursorColumn = 1
     @FocusState private var editorSearchFocused: Bool
     @FocusState private var fileSearchFocused: Bool
     @State private var previewSnapshot: PreviewSearchSnapshot?
@@ -179,6 +181,8 @@ struct WorkbenchView: View {
         }
         .onChange(of: model.selectedFile) { file in
             editorNavigation = nil
+            editorCursorLine = 1
+            editorCursorColumn = 1
             if previewSnapshot?.file != file { previewSnapshot = nil }
         }
         .onChange(of: model.fileContent) { content in
@@ -784,8 +788,14 @@ struct WorkbenchView: View {
                     search: editorSearch,
                     navigation: editorNavigation?.file == model.selectedFile ? editorNavigation : nil,
                     onTextChange: { _ in },
-                    onSave: { _ = model.flushAutoSave() }
+                    onSave: { _ = model.flushAutoSave() },
+                    onCursorChange: { line, column in
+                        if editorCursorLine != line { editorCursorLine = line }
+                        if editorCursorColumn != column { editorCursorColumn = column }
+                    }
                 )
+            } else if model.selectedFile.isEmpty {
+                emptyEditorState
             } else {
                 CodePreview(file: model.selectedFile, content: model.fileContent, search: editorSearch, appLanguage: model.language, fontSize: model.editorFontSize, document: model.filePreviewDocument, navigation: editorNavigation, onPrepared: { previewSnapshot = $0 })
             }
@@ -816,52 +826,38 @@ struct WorkbenchView: View {
                 .frame(height: WorkbenchChrome.rowHeight)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
+                    HStack(spacing: 3) {
                         ForEach(tabs, id: \.self) { path in
                             let isActive = path == model.selectedFile
                             let isDirty = isActive && model.hasUnsavedEdits
                             let fileName = URL(fileURLWithPath: path).lastPathComponent
                             let relPath = relativeDisplayPath(for: path)
-                            HStack(spacing: 6) {
-                                Image(systemName: fileIcon(for: path))
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(isActive ? fileIconColor(for: path) : fileIconColor(for: path).opacity(0.68))
-                                    .accessibilityHidden(true)
-                                Text(fileName)
-                                    .font(.system(size: 11, weight: isActive ? .medium : .regular))
-                                    .foregroundStyle(isActive ? .primary : .secondary)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                if isDirty {
-                                    Circle()
-                                        .fill(Color.accentColor)
-                                        .frame(width: 6, height: 6)
-                                        .help(Copy.t("有未保存的修改", "Unsaved changes", language: model.language))
+                            EditorFileTab(
+                                fileName: fileName,
+                                relPath: relPath,
+                                iconName: fileIcon(for: path),
+                                iconColor: fileIconColor(for: path),
+                                isActive: isActive,
+                                isDirty: isDirty,
+                                canCloseOthers: tabs.count > 1,
+                                language: model.language,
+                                onSelect: { if !isActive { model.openFilePath(path) } },
+                                onClose: { model.closeOpenFile(path) },
+                                onCloseOthers: { model.closeOtherOpenFiles(keeping: path) },
+                                onCloseAll: { model.closeAllOpenFiles() },
+                                onCopyRelativePath: {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(relPath, forType: .string)
+                                },
+                                onCopyFullPath: {
+                                    NSPasteboard.general.clearContents()
+                                    NSPasteboard.general.setString(path, forType: .string)
+                                },
+                                onReveal: {
+                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
                                 }
-                                Button { model.closeOpenFile(path) } label: {
-                                    Image(systemName: "xmark").font(.system(size: 8.5, weight: .medium))
-                                }
-                                .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
-                                .accessibilityLabel(Copy.t("关闭文件", "Close file", language: model.language))
-                                .help(Copy.t("关闭文件 ⌘W", "Close file ⌘W", language: model.language))
-                            }
-                            .padding(.leading, 10)
-                            .padding(.trailing, 5)
-                            .frame(height: WorkbenchChrome.rowHeight)
-                            .background(isActive ? WorkbenchChrome.editor : Color.clear)
-                            .overlay(alignment: .bottom) {
-                                if isActive {
-                                    Rectangle().fill(Color.accentColor.opacity(0.75)).frame(height: 2)
-                                }
-                            }
-                            .overlay(alignment: .trailing) {
-                                Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1)
-                            }
-                            .contentShape(Rectangle())
+                            )
                             .opacity(draggingFilePath == path ? 0.45 : 1)
-                            .onTapGesture {
-                                if !isActive { model.openFilePath(path) }
-                            }
                             .onDrag {
                                 draggingFilePath = path
                                 return NSItemProvider(object: path as NSString)
@@ -875,27 +871,9 @@ struct WorkbenchView: View {
                                     }
                                 }
                             ))
-                            .help(relPath)
-                            .contextMenu {
-                                Button(Copy.t("复制相对路径", "Copy Relative Path", language: model.language)) {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(relPath, forType: .string)
-                                }
-                                Button(Copy.t("复制完整路径", "Copy Full Path", language: model.language)) {
-                                    NSPasteboard.general.clearContents()
-                                    NSPasteboard.general.setString(path, forType: .string)
-                                }
-                                Button(Copy.t("在 Finder 中显示", "Reveal in Finder", language: model.language)) {
-                                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                                }
-                                Divider()
-                                Button(Copy.t("关闭", "Close", language: model.language)) { model.closeOpenFile(path) }
-                                Button(Copy.t("关闭其他标签", "Close Other Tabs", language: model.language)) { model.closeOtherOpenFiles(keeping: path) }
-                                    .disabled(tabs.count <= 1)
-                                Button(Copy.t("关闭全部标签", "Close All Tabs", language: model.language)) { model.closeAllOpenFiles() }
-                            }
                         }
                     }
+                    .padding(.horizontal, 5)
                 }
             }
             Spacer(minLength: 8)
@@ -931,7 +909,7 @@ struct WorkbenchView: View {
                 }
                 .padding(.horizontal, 7)
                 .frame(height: 22)
-                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .background(Color.primary.opacity(0.05), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(
                     RoundedRectangle(cornerRadius: 5, style: .continuous)
                         .strokeBorder(editorSearchFocused ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 0.75)
@@ -1096,6 +1074,11 @@ struct WorkbenchView: View {
                 Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
             }
             if !model.selectedFile.isEmpty {
+                if model.diffContent.isEmpty && model.shouldUseInlineEditor {
+                    Text("Ln \(editorCursorLine), Col \(editorCursorColumn)")
+                        .monospacedDigit()
+                    Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
+                }
                 Text(model.diffContent.isEmpty ? (model.shouldUseInlineEditor || searchableDocument != nil || model.filePreviewDocument?.kind == .empty ? Copy.t("\(fileLineCount) 行", "\(fileLineCount) lines", language: model.language) : "—") : Copy.t("差异", "Diff", language: model.language))
                     .monospacedDigit()
                 Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
@@ -1125,6 +1108,36 @@ struct WorkbenchView: View {
         .padding(.horizontal, 12)
         .frame(height: 24)
         .background(WorkbenchChrome.canvas)
+    }
+
+    private var emptyEditorState: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "doc.text")
+                .font(.system(size: 32, weight: .ultraLight))
+                .foregroundStyle(.tertiary)
+            Text(Copy.t("从左侧选择文件开始编辑", "Select a file from the navigator to start editing", language: model.language))
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+            VStack(spacing: 8) {
+                emptyShortcutRow("⌘P", Copy.t("快速打开文件", "Go to File", language: model.language))
+                emptyShortcutRow("⌘K", Copy.t("命令面板", "Command Palette", language: model.language))
+                emptyShortcutRow("⌘0", Copy.t("Git 提交更改", "Git Commit Changes", language: model.language))
+            }
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(WorkbenchChrome.editor)
+    }
+
+    private func emptyShortcutRow(_ key: String, _ title: String) -> some View {
+        HStack(spacing: 10) {
+            WorkbenchKeycap(text: key)
+                .frame(width: 34, alignment: .trailing)
+            Text(title)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .frame(width: 120, alignment: .leading)
+        }
     }
 
     private var fileLanguageLabel: String {
@@ -1295,18 +1308,99 @@ struct WorkbenchToolTab: View {
         .foregroundStyle(selected ? Color.primary : (hovering ? Color.primary.opacity(0.85) : Color.secondary))
         .background(
             selected ? WorkbenchChrome.selectedSurface : (hovering ? Color.primary.opacity(0.055) : .clear),
-            in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
         )
         .overlay {
             if selected {
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .strokeBorder(WorkbenchChrome.selectedBorder.opacity(0.75), lineWidth: 0.5)
             }
         }
-        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: hovering)
         .animation(.easeOut(duration: 0.12), value: selected)
+    }
+}
+
+struct EditorFileTab: View {
+    let fileName: String
+    let relPath: String
+    let iconName: String
+    let iconColor: Color
+    let isActive: Bool
+    let isDirty: Bool
+    let canCloseOthers: Bool
+    let language: AppLanguage
+    let onSelect: () -> Void
+    let onClose: () -> Void
+    let onCloseOthers: () -> Void
+    let onCloseAll: () -> Void
+    let onCopyRelativePath: () -> Void
+    let onCopyFullPath: () -> Void
+    let onReveal: () -> Void
+
+    @State private var hovering = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: iconName)
+                .font(.system(size: 11))
+                .foregroundStyle(isActive ? iconColor : iconColor.opacity(0.68))
+                .accessibilityHidden(true)
+            Text(fileName)
+                .font(.system(size: 11, weight: isActive ? .medium : .regular))
+                .foregroundStyle(isActive ? .primary : .secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            ZStack {
+                if isDirty && !hovering {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 6, height: 6)
+                        .help(Copy.t("有未保存的修改", "Unsaved changes", language: language))
+                } else {
+                    Button(action: onClose) {
+                        Image(systemName: "xmark").font(.system(size: 8.5, weight: .medium))
+                    }
+                    .buttonStyle(WorkbenchIconButtonStyle(size: 16, cornerRadius: 4))
+                    .opacity(hovering || isActive ? 1 : 0)
+                    .accessibilityLabel(Copy.t("关闭文件", "Close file", language: language))
+                    .help(Copy.t("关闭文件 ⌘W", "Close file ⌘W", language: language))
+                }
+            }
+            .frame(width: 16, height: 16)
+        }
+        .padding(.leading, 9)
+        .padding(.trailing, 5)
+        .frame(height: 22)
+        .background(
+            isActive ? WorkbenchChrome.editor : (hovering ? Color.primary.opacity(0.055) : Color.clear),
+            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+        )
+        .overlay {
+            if isActive {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
+            }
+        }
+        .shadow(color: isActive ? .black.opacity(0.035) : .clear, radius: 1, y: 0.5)
+        .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .onTapGesture(perform: onSelect)
+        .onHover { hovering = $0 }
+        .animation(.easeOut(duration: 0.12), value: hovering)
+        .animation(.easeOut(duration: 0.12), value: isActive)
+        .help(relPath)
+        .contextMenu {
+            Button(Copy.t("复制相对路径", "Copy Relative Path", language: language), action: onCopyRelativePath)
+            Button(Copy.t("复制完整路径", "Copy Full Path", language: language), action: onCopyFullPath)
+            Button(Copy.t("在 Finder 中显示", "Reveal in Finder", language: language), action: onReveal)
+            Divider()
+            Button(Copy.t("关闭", "Close", language: language), action: onClose)
+            Button(Copy.t("关闭其他标签", "Close Other Tabs", language: language), action: onCloseOthers)
+                .disabled(!canCloseOthers)
+            Button(Copy.t("关闭全部标签", "Close All Tabs", language: language), action: onCloseAll)
+        }
     }
 }
 
