@@ -181,5 +181,55 @@ final class FileManagementAndEditorTests: XCTestCase {
         }
         XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let value = 1\nlet added = 2\n")
         XCTAssertFalse(model.hasUnsavedEdits)
+
+        // Wait past the 90ms syntax highlighting pass so we verify highlighting does not break undo
+        try await Task.sleep(nanoseconds: 140_000_000)
+
+        // Undo via Cmd+Z key equivalent
+        let undoEvent = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: .command,
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "z",
+            charactersIgnoringModifiers: "z",
+            isARepeat: false,
+            keyCode: 6
+        ))
+        XCTAssertTrue(textView.performKeyEquivalent(with: undoEvent))
+        XCTAssertEqual(textView.string, "let value = 1\n")
+        XCTAssertEqual(model.editorDraft, "let value = 1\n")
+
+        // Auto-save should also sync the undone text back to disk
+        for _ in 0..<50 {
+            if (try? String(contentsOf: file, encoding: .utf8)) == "let value = 1\n" { break }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "let value = 1\n")
+
+        // Redo via Cmd+Shift+Z key equivalent
+        let redoEvent = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [.command, .shift],
+            timestamp: 0,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: "Z",
+            charactersIgnoringModifiers: "z",
+            isARepeat: false,
+            keyCode: 6
+        ))
+        XCTAssertTrue(textView.performKeyEquivalent(with: redoEvent))
+        XCTAssertEqual(textView.string, "let value = 1\nlet added = 2\n")
+        XCTAssertEqual(model.editorDraft, "let value = 1\nlet added = 2\n")
+
+        // Menu bar Undo action (undo:) must also work
+        XCTAssertTrue(textView.responds(to: #selector(EditorTextView.undo(_:))))
+        textView.undo(nil)
+        XCTAssertEqual(textView.string, "let value = 1\n")
+        XCTAssertEqual(model.editorDraft, "let value = 1\n")
     }
 }

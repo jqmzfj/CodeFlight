@@ -100,6 +100,7 @@ struct CodeEditorSurface: NSViewRepresentable {
         weak var gutter: EditorGutterView?
 
         private var isUpdatingFromView = false
+        private let editorUndoManager = UndoManager()
         private var currentFile = ""
         private var currentLanguage = ""
         private var currentSearch = ""
@@ -210,6 +211,10 @@ struct CodeEditorSurface: NSViewRepresentable {
             }
         }
 
+        func undoManager(for view: NSTextView) -> UndoManager? {
+            editorUndoManager
+        }
+
         func textDidChange(_ notification: Notification) {
             guard let tv = notification.object as? EditorTextView else { return }
             let updated = tv.string
@@ -260,6 +265,9 @@ struct CodeEditorSurface: NSViewRepresentable {
 
             let syntaxIndex = CodeSyntaxIndex.prepare(fullString, language: language)
             let trimmedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
+
+            textView.undoManager?.disableUndoRegistration()
+            defer { textView.undoManager?.enableUndoRegistration() }
 
             storage.beginEditing()
             let fullRange = NSRange(location: 0, length: fullLength)
@@ -454,11 +462,42 @@ final class EditorTextView: NSTextView {
         insertText("    ", replacementRange: selectedRange())
     }
 
+    @objc func undo(_ sender: Any?) {
+        guard let undoManager, undoManager.canUndo else { return }
+        undoManager.undo()
+    }
+
+    @objc func redo(_ sender: Any?) {
+        guard let undoManager, undoManager.canRedo else { return }
+        undoManager.redo()
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(undo(_:)) {
+            return isEditable && (undoManager?.canUndo ?? false)
+        }
+        if item.action == #selector(redo(_:)) {
+            return isEditable && (undoManager?.canRedo ?? false)
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
-           event.charactersIgnoringModifiers?.lowercased() == "s" {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if flags == .command, key == "s" {
             onSave?()
             return true
+        }
+        if window?.firstResponder === self {
+            if flags == .command, key == "z" {
+                undo(nil)
+                return true
+            }
+            if flags == [.command, .shift], key == "z" {
+                redo(nil)
+                return true
+            }
         }
         return super.performKeyEquivalent(with: event)
     }
