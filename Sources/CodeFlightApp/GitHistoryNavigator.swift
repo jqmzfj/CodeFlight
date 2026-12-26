@@ -241,7 +241,7 @@ struct GitHistoryNavigator: View {
     }
 
     private enum BranchRailItem: Int, CaseIterable, Identifiable {
-        case collapse, fetch, newBranch, checkout, delete, compare, filterLog, favorite, selectCurrent, viewOptions, groupByDirectory, expandAll, collapseAll
+        case collapse, fetch, pull, push, newBranch, checkout, delete, compare, filterLog, favorite, selectCurrent, viewOptions, groupByDirectory, expandAll, collapseAll
         var id: Int { rawValue }
     }
 
@@ -317,6 +317,28 @@ struct GitHistoryNavigator: View {
             .buttonStyle(WorkbenchIconButtonStyle(size: 22, cornerRadius: 5))
             .disabled(model.isGitBusy || !model.isGitRepository)
             .help(text("提取远程更新 (Fetch)", "Fetch remote updates"))
+        case .pull:
+            railButton(
+                icon: "arrow.down.left",
+                iconColor: (model.gitTracking?.behind ?? 0) > 0 ? .orange : nil,
+                helpText: (model.gitTracking?.behind ?? 0) > 0
+                    ? text("更新 / 拉取 (Pull) ⌘T（远程有 \(model.gitTracking?.behind ?? 0) 个新提交）", "Update / Pull ⌘T (\(model.gitTracking?.behind ?? 0) incoming)")
+                    : text("更新 / 拉取 (Pull) ⌘T", "Update / Pull ⌘T")
+            ) {
+                model.gitAction(.pull)
+            }
+            .disabled(model.isGitBusy || !model.isGitRepository)
+        case .push:
+            railButton(
+                icon: "arrow.up.right",
+                iconColor: (model.gitTracking?.ahead ?? 0) > 0 ? Color.accentColor : nil,
+                helpText: (model.gitTracking?.ahead ?? 0) > 0
+                    ? text("推送 (Push) ⌘⇧K（领先 \(model.gitTracking?.ahead ?? 0) 个提交）", "Push ⌘⇧K (\(model.gitTracking?.ahead ?? 0) ahead)")
+                    : text("推送 (Push) ⌘⇧K", "Push ⌘⇧K")
+            ) {
+                model.gitAction(.push)
+            }
+            .disabled(model.isGitBusy || !model.isGitRepository)
         case .newBranch:
             railButton(icon: "plus", helpText: text("新建分支…", "New branch…")) {
                 newBranch()
@@ -401,6 +423,12 @@ struct GitHistoryNavigator: View {
             Button { onCollapse?() } label: { Label(text("收起分支面板", "Collapse branches panel"), systemImage: "chevron.left") }
         case .fetch:
             Button { model.gitAction(.fetch) } label: { Label(text("提取远程更新 (Fetch)", "Fetch remote updates"), systemImage: "arrow.down.left.circle") }
+                .disabled(model.isGitBusy || !model.isGitRepository)
+        case .pull:
+            Button { model.gitAction(.pull) } label: { Label(text("更新 / 拉取 (Pull) ⌘T", "Update / Pull ⌘T"), systemImage: "arrow.down.left") }
+                .disabled(model.isGitBusy || !model.isGitRepository)
+        case .push:
+            Button { model.gitAction(.push) } label: { Label(text("推送 (Push) ⌘⇧K", "Push ⌘⇧K"), systemImage: "arrow.up.right") }
                 .disabled(model.isGitBusy || !model.isGitRepository)
         case .newBranch:
             Button { newBranch() } label: { Label(text("新建分支…", "New branch…"), systemImage: "plus") }
