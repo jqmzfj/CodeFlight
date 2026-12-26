@@ -4,14 +4,16 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 swift test
-swift build -c release --arch arm64
-swift build -c release --arch x86_64
-RELEASE_ARM_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
-RELEASE_INTEL_DIR="$(swift build -c release --arch x86_64 --show-bin-path)"
 mkdir -p "$ROOT/.build/universal"
+swift build -c release --arch arm64
+RELEASE_ARM_DIR="$(swift build -c release --arch arm64 --show-bin-path)"
+cp -f "$RELEASE_ARM_DIR/CodeFlight" "$ROOT/.build/universal/CodeFlight-arm64"
+swift build -c release --arch x86_64
+RELEASE_INTEL_DIR="$(swift build -c release --arch x86_64 --show-bin-path)"
+cp -f "$RELEASE_INTEL_DIR/CodeFlight" "$ROOT/.build/universal/CodeFlight-x86_64"
 lipo -create \
-  "$RELEASE_ARM_DIR/CodeFlight" \
-  "$RELEASE_INTEL_DIR/CodeFlight" \
+  "$ROOT/.build/universal/CodeFlight-arm64" \
+  "$ROOT/.build/universal/CodeFlight-x86_64" \
   -output "$ROOT/.build/universal/CodeFlight"
 # Always rebuild the app bundle from the binaries produced in this run. This
 # prevents a stale checked-in bundle from being copied into a release after
@@ -19,7 +21,7 @@ lipo -create \
 CODEFLIGHT_EXECUTABLE="$ROOT/.build/universal/CodeFlight" ./scripts/package-app.sh
 CODEFLIGHT_EXECUTABLE="$ROOT/.build/universal/CodeFlight" ./scripts/runtime-smoke-test.sh
 python3 "$ROOT/scripts/verify-release-identity.py" "$ROOT/CodeFlight.app" \
-  "$RELEASE_ARM_DIR/CodeFlight" "$RELEASE_INTEL_DIR/CodeFlight" > "$ROOT/.build/release-identity.json"
+  "$ROOT/.build/universal/CodeFlight-arm64" "$ROOT/.build/universal/CodeFlight-x86_64" > "$ROOT/.build/release-identity.json"
 
 codesign --verify --deep --strict "$ROOT/CodeFlight.app"
 ARCHS="$(lipo -archs "$ROOT/CodeFlight.app/Contents/MacOS/CodeFlight")"
