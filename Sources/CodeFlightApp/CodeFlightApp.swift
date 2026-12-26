@@ -926,6 +926,7 @@ final class WorkbenchModel: ObservableObject {
             openFiles: openFiles,
             fileContent: fileContent,
             filePreviewDocument: filePreviewDocument,
+            loadedFileRevision: loadedFileRevision,
             diffContent: diffContent,
             diffIsStaged: diffIsStaged,
             historyCommit: historyCommit,
@@ -984,16 +985,33 @@ final class WorkbenchModel: ObservableObject {
             commandOutput = cached.commandOutput
             selectedFile = cached.selectedFile
             openFiles = cached.openFiles
-            fileContent = cached.fileContent
-            editorDraft = cached.fileContent
-            loadedFileRevision = cached.selectedFile.isEmpty ? nil : FileRevision.read(cached.selectedFile)
-            loadedFileGeneration = cached.filePreviewDocument != nil ? UUID() : nil
-            clearEditorDirtyState()
-            filePreviewDocument = cached.filePreviewDocument
             diffContent = cached.diffContent
             diffIsStaged = cached.diffIsStaged
             historyCommit = cached.historyCommit
             previewWasClosed = cached.previewWasClosed
+
+            // Verify disk revision before restoring cached text so external AI/git edits
+            // made while viewing another project can NEVER be silently overwritten.
+            let liveRevision = cached.selectedFile.isEmpty ? nil : FileRevision.read(cached.selectedFile)
+            let snapshotIsFresh = cached.selectedFile.isEmpty || (cached.loadedFileRevision != nil && cached.loadedFileRevision == liveRevision)
+            if snapshotIsFresh {
+                fileContent = cached.fileContent
+                editorDraft = cached.fileContent
+                loadedFileRevision = cached.loadedFileRevision
+                loadedFileGeneration = cached.filePreviewDocument != nil ? UUID() : nil
+                clearEditorDirtyState()
+                filePreviewDocument = cached.filePreviewDocument
+            } else {
+                fileContent = ""
+                editorDraft = ""
+                loadedFileRevision = nil
+                loadedFileGeneration = nil
+                clearEditorDirtyState()
+                filePreviewDocument = nil
+                if cached.diffContent.isEmpty && cached.historyCommit == nil && FileManager.default.fileExists(atPath: cached.selectedFile) {
+                    openFilePath(cached.selectedFile)
+                }
+            }
         } else {
             commandOutput = project.output
             selectedFile = ""
@@ -1098,8 +1116,10 @@ final class WorkbenchModel: ObservableObject {
             alert.addButton(withTitle: Copy.t("停止并关闭", "Stop and Close", language: language))
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }
-        if selectedProjectID == id, !canLeaveConflict() { return }
-        if selectedProjectID == id { conflictDocument = nil }
+        if selectedProjectID == id {
+            guard canLeaveConflict(), canLeaveUnsavedEdits() else { return }
+            conflictDocument = nil
+        }
         let taskIDs = Set(runningTasks[id, default: []].map(\.id))
         restartingTaskIDs.subtract(taskIDs)
         selectedTaskIDs.removeValue(forKey: id)
@@ -1358,11 +1378,12 @@ final class WorkbenchModel: ObservableObject {
             return false
         }
         do {
-            try FileManagementService.writeText(content, to: path)
+            let currentEncoding = filePreviewDocument?.encoding ?? .utf8
+            try FileManagementService.writeText(content, to: path, encoding: currentEncoding)
             fileContent = content
             filePreviewDocument = content.isEmpty
-                ? FilePreviewDocument(text: "", kind: .empty)
-                : FilePreviewDocument(text: content, kind: .text)
+                ? FilePreviewDocument(text: "", kind: .empty, encoding: currentEncoding)
+                : FilePreviewDocument(text: content, kind: .text, encoding: currentEncoding)
             loadedFileRevision = FileRevision.read(path)
             dirtyFilePath = nil
             dirtyFileGeneration = nil
@@ -1620,14 +1641,18 @@ final class WorkbenchModel: ObservableObject {
                 guard !Task.isCancelled, selectedFile == path else { return }
                 PreviewTrace.shared?.didRead(file: path)
                 let shouldKeepUserDraft = keepContent && hasUnsavedEdits
+                if shouldKeepUserDraft {
+                    if cached.text != fileContent {
+                        externalConflictPath = path
+                    }
+                    return
+                }
                 filePreviewDocument = cached
                 loadedFileRevision = FileRevision.read(path)
                 if fileContent != cached.text { fileContent = cached.text }
-                if !shouldKeepUserDraft {
-                    editorDraft = cached.text
-                    loadedFileGeneration = UUID()
-                    clearEditorDirtyState()
-                }
+                editorDraft = cached.text
+                loadedFileGeneration = UUID()
+                clearEditorDirtyState()
                 return
             }
             let preview = await Task.detached(priority: .userInitiated) {
@@ -1639,14 +1664,18 @@ final class WorkbenchModel: ObservableObject {
             guard !Task.isCancelled, selectedFile == path else { return }
             PreviewTrace.shared?.didRead(file: path)
             let shouldKeepUserDraft = keepContent && hasUnsavedEdits
+            if shouldKeepUserDraft {
+                if preview.1 != loadedFileRevision && preview.0.text != fileContent {
+                    externalConflictPath = path
+                }
+                return
+            }
             filePreviewDocument = preview.0
             loadedFileRevision = preview.1
             if fileContent != preview.0.text { fileContent = preview.0.text }
-            if !shouldKeepUserDraft {
-                editorDraft = preview.0.text
-                loadedFileGeneration = UUID()
-                clearEditorDirtyState()
-            }
+            editorDraft = preview.0.text
+            loadedFileGeneration = UUID()
+            clearEditorDirtyState()
         }
     }
 
@@ -1904,6 +1933,7 @@ struct ProjectSnapshot {
     var openFiles: [String] = []
     var fileContent: String = ""
     var filePreviewDocument: FilePreviewDocument? = nil
+    var loadedFileRevision: FileRevision? = nil
     var diffContent: String = ""
     var diffIsStaged: Bool = false
     var historyCommit: String? = nil

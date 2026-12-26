@@ -96,10 +96,22 @@ enum FileManagementService {
         }
     }
 
-    static func writeText(_ content: String, to path: String) throws {
+    static func writeText(_ content: String, to path: String, encoding: FileTextEncoding = .utf8) throws {
         let url = URL(fileURLWithPath: path)
+        let data: Data
+        switch encoding {
+        case .utf8:
+            data = Data(content.utf8)
+        case .utf16:
+            data = content.data(using: .utf16) ?? Data(content.utf8)
+        case .gb18030:
+            let gb = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+            data = content.data(using: gb) ?? Data(content.utf8)
+        case .latin1:
+            data = content.data(using: .isoLatin1) ?? Data(content.utf8)
+        }
         do {
-            try Data(content.utf8).write(to: url, options: .atomic)
+            try data.write(to: url, options: .atomic)
         } catch {
             throw FileManagementError.operationFailed(error.localizedDescription)
         }

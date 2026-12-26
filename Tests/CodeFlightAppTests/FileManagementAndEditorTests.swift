@@ -552,4 +552,60 @@ final class FileManagementAndEditorTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: fileB, encoding: .utf8), contentB)
         XCTAssertEqual(try String(contentsOf: fileC, encoding: .utf8), contentC)
     }
+
+    @MainActor
+    func testExternalEditWhileInAnotherProjectCloseProjectFlushAndGB18030Preservation() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("codeflight-safety2-\(UUID().uuidString)")
+        let dirA = root.appendingPathComponent("projA")
+        let dirB = root.appendingPathComponent("projB")
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let fileA = try FileManagementService.createFile(named: "service.go", inDirectory: dirA, initialContent: "package main\n// v1\n")
+        _ = try FileManagementService.createFile(named: "index.ts", inDirectory: dirB, initialContent: "export const ok = true\n")
+
+        let model = WorkbenchModel()
+        let projA = Project(name: "projA", path: dirA.path)
+        let projB = Project(name: "projB", path: dirB.path)
+        model.projects = [projA, projB]
+        model.selectedProjectID = projA.id
+        model.openFilePath(fileA.path)
+        for _ in 0..<100 {
+            if model.filePreviewDocument != nil { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(model.fileContent, "package main\n// v1\n")
+
+        // Switch to projB (snapshots projA with v1 + v1 revision)
+        model.selectProject(projB)
+
+        // While user is in projB, external AI tool updates projA/service.go to v2
+        try await Task.sleep(nanoseconds: 50_000_000)
+        try FileManagementService.writeText("package main\n// v2 from AI\n", to: fileA.path)
+
+        // Switch back to projA -> MUST detect stale snapshot and reload v2 from disk (never keep v1!)
+        model.selectProject(projA)
+        for _ in 0..<100 {
+            if model.fileContent == "package main\n// v2 from AI\n" { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(model.fileContent, "package main\n// v2 from AI\n")
+        XCTAssertEqual(model.editorDraft, "package main\n// v2 from AI\n")
+
+        // Edit in projA with long debounce and immediately closeProject -> MUST flush to disk!
+        model.updateEditorDraft("package main\n// v3 user edit\n", forFile: fileA.path, debounceNanoseconds: 10_000_000_000)
+        XCTAssertTrue(model.hasUnsavedEdits)
+        model.closeProject(projA.id)
+        XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), "package main\n// v3 user edit\n")
+
+        // Legacy GB18030 file edited and saved MUST stay GB18030
+        let gbFile = dirB.appendingPathComponent("legacy.sql")
+        try FileManagementService.writeText("select '中文原样'", to: gbFile.path, encoding: .gb18030)
+        let gbData = try Data(contentsOf: gbFile)
+        XCTAssertNil(String(data: gbData, encoding: .utf8))
+        let decoded = FilePreviewReader.decodeText(gbData)
+        XCTAssertEqual(decoded.encoding, .gb18030)
+        XCTAssertEqual(decoded.text, "select '中文原样'")
+    }
 }

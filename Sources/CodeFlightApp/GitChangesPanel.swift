@@ -868,28 +868,52 @@ struct GitChangesPanel: View {
     }
 
     private func createShelf(name: String, revert: Bool) {
+        guard model.canLeaveUnsavedEdits() else { return }
         guard let project = model.selectedProject, let dir = shelfDirectory else { return }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        } catch {
+            model.errorMessage = error.localizedDescription
+            return
+        }
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         let safeName = trimmed.isEmpty ? "shelf" : trimmed.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: " ", with: "_")
         let filename = "\(Int(Date().timeIntervalSince1970))_\(safeName).patch"
         let dest = dir.appendingPathComponent(filename)
         Task {
             let diffResult = await CommandRunner.run(command: "git diff HEAD", cwd: project.path)
-            if diffResult.status == 0, !diffResult.output.isEmpty {
-                try? diffResult.output.write(to: dest, atomically: true, encoding: .utf8)
-                if revert {
-                    _ = await CommandRunner.run(command: "git checkout -- .", cwd: project.path)
+            guard diffResult.status == 0, !diffResult.output.isEmpty else {
+                if diffResult.status != 0 {
+                    model.errorMessage = diffResult.output.isEmpty ? text("生成搁置补丁失败。", "Failed to create shelf patch.") : diffResult.output
                 }
-                await model.refreshProject(project)
-                loadShelves()
-                selectedShelfID = filename
-                loadShelfDiff(path: dest.path)
+                return
             }
+            do {
+                try Data(diffResult.output.utf8).write(to: dest, options: .atomic)
+                let writtenSize = FilePreviewReader.fileSize(path: dest.path)
+                guard writtenSize > 0 else {
+                    model.errorMessage = text("搁置补丁写入为空，已取消还原工作区以保护代码。", "Shelf patch file was empty; skipped reverting working tree to protect your code.")
+                    return
+                }
+            } catch {
+                model.errorMessage = text("写入搁置文件失败，已取消还原工作区：\(error.localizedDescription)", "Failed to write shelf patch; working tree was NOT reverted: \(error.localizedDescription)")
+                return
+            }
+            if revert {
+                let checkoutRes = await CommandRunner.run(command: "git checkout -- .", cwd: project.path)
+                if checkoutRes.status != 0 {
+                    model.errorMessage = checkoutRes.output
+                }
+            }
+            await model.refreshProject(project)
+            loadShelves()
+            selectedShelfID = filename
+            loadShelfDiff(path: dest.path)
         }
     }
 
     private func unshelve(item: GitShelfItem) {
+        guard model.canLeaveUnsavedEdits() else { return }
         guard let project = model.selectedProject else { return }
         Task {
             let res = await CommandRunner.run(command: "git apply --3way \(Shell.quote(item.path))", cwd: project.path)
@@ -898,14 +922,20 @@ struct GitChangesPanel: View {
                 await model.refreshProject(project)
                 loadShelves()
                 selectedShelfID = shelfItems.first?.id
+            } else {
+                model.errorMessage = res.output.isEmpty ? text("恢复搁置补丁失败，原补丁文件已保留。", "Failed to unshelve patch; original patch file was preserved.") : res.output
             }
         }
     }
 
     private func restoreShelf(item: GitShelfItem) {
+        guard model.canLeaveUnsavedEdits() else { return }
         guard let project = model.selectedProject else { return }
         Task {
-            _ = await CommandRunner.run(command: "git apply --3way \(Shell.quote(item.path))", cwd: project.path)
+            let res = await CommandRunner.run(command: "git apply --3way \(Shell.quote(item.path))", cwd: project.path)
+            if res.status != 0 {
+                model.errorMessage = res.output.isEmpty ? text("应用搁置补丁失败。", "Failed to apply shelf patch.") : res.output
+            }
             await model.refreshProject(project)
         }
     }
