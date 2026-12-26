@@ -40,7 +40,7 @@ final class FileManagementAndEditorTests: XCTestCase {
     }
 
     @MainActor
-    func testMultiFileTabsAndEditSaveFlow() throws {
+    func testMultiFileTabsAndEditSaveFlow() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codeflight-tabs-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -65,10 +65,11 @@ final class FileManagementAndEditorTests: XCTestCase {
         XCTAssertEqual(model.openFiles, [fileA.path, fileB.path])
         XCTAssertEqual(model.selectedFile, fileB.path)
 
-        // Edit in place (IDEA-style, no mode switch needed) and auto-save
-        model.fileContent = "let b = 2"
-        model.editorDraft = "let b = 2"
-        model.filePreviewDocument = FilePreviewDocument(text: "let b = 2", kind: .text)
+        // Wait for fileB to load through real async openFilePath so loadedFileGeneration & revision are set
+        for _ in 0..<100 {
+            if model.filePreviewDocument != nil && model.fileContent == "let b = 2" { break }
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
         XCTAssertTrue(model.shouldUseInlineEditor)
         XCTAssertFalse(model.hasUnsavedEdits)
 
@@ -500,5 +501,55 @@ final class FileManagementAndEditorTests: XCTestCase {
         let valPos = (jsonLine as NSString).range(of: "\"codeflight\"").location
         XCTAssertEqual(jsonStyled.attribute(.foregroundColor, at: keyPos, effectiveRange: nil) as? NSColor, SyntaxPalette.property)
         XCTAssertEqual(jsonStyled.attribute(.foregroundColor, at: valPos, effectiveRange: nil) as? NSColor, SyntaxPalette.string)
+    }
+
+    @MainActor
+    func testRapidProjectSwitchingNeverWipesOrCorruptsFilesOnDisk() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("codeflight-safety-\(UUID().uuidString)")
+        let dirA = root.appendingPathComponent("projA")
+        let dirB = root.appendingPathComponent("projB")
+        let dirC = root.appendingPathComponent("projC")
+        try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dirC, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let contentA = "<?php\nclass OrderService {\n    public function run() { return 1; }\n}\n"
+        let contentB = "<template><div>Hello Vue</div></template>\n<script setup>\nconst x = 42\n</script>\n"
+        let contentC = "package main\nfunc main() { println(\"safe\") }\n"
+
+        let fileA = try FileManagementService.createFile(named: "OrderService.php", inDirectory: dirA, initialContent: contentA)
+        let fileB = try FileManagementService.createFile(named: "App.vue", inDirectory: dirB, initialContent: contentB)
+        let fileC = try FileManagementService.createFile(named: "main.go", inDirectory: dirC, initialContent: contentC)
+
+        let model = WorkbenchModel()
+        let projA = Project(name: "projA", path: dirA.path)
+        let projB = Project(name: "projB", path: dirB.path)
+        let projC = Project(name: "projC", path: dirC.path)
+        model.projects = [projA, projB, projC]
+        model.selectedProjectID = projA.id
+        model.openFilePath(fileA.path)
+
+        // Rapidly switch back and forth 15 times before/during async file loads,
+        // including simulated stale cross-file updates and spurious flushAutoSave calls.
+        let sequence = [projB, projC, projA, projB, projA, projC, projB, projA, projC, projA, projB, projC, projA, projB, projA]
+        for target in sequence {
+            model.selectProject(target)
+            // Simulate a stale empty update from another file path
+            model.updateEditorDraft("", forFile: "/nonexistent/stale.php", debounceNanoseconds: 5_000_000)
+            // Simulate a spurious editorDraft divergence without user edit
+            model.editorDraft = ""
+            XCTAssertFalse(model.hasUnsavedEdits)
+            _ = model.flushAutoSave(forceOverwrite: false, scheduleGitRefresh: false)
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+
+        // Wait past any pending async tasks / debounces
+        try await Task.sleep(nanoseconds: 250_000_000)
+
+        // CRITICAL INVARIANT: Every single file on disk MUST retain 100% of its original content!
+        XCTAssertEqual(try String(contentsOf: fileA, encoding: .utf8), contentA)
+        XCTAssertEqual(try String(contentsOf: fileB, encoding: .utf8), contentB)
+        XCTAssertEqual(try String(contentsOf: fileC, encoding: .utf8), contentC)
     }
 }

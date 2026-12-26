@@ -101,6 +101,7 @@ struct CodeEditorSurface: NSViewRepresentable {
         weak var gutter: EditorGutterView?
 
         private var isUpdatingFromView = false
+        private var isSyncingFromModel = false
         private let editorUndoManager = UndoManager()
         private var currentFile = ""
         private var currentLanguage = ""
@@ -156,7 +157,9 @@ struct CodeEditorSurface: NSViewRepresentable {
             textView.indentStyle = EditorIndentStyle.detect(text: text, language: language)
             textView.dismissCompletion()
             applyBaseTypingAttributes(to: textView, fontSize: fontSize)
+            isSyncingFromModel = true
             textView.string = text
+            isSyncingFromModel = false
             textView.undoManager?.removeAllActions()
             applyHighlighting(to: textView, language: language, search: search, fontSize: fontSize)
             gutter?.updateWidthIfNeeded()
@@ -191,7 +194,9 @@ struct CodeEditorSurface: NSViewRepresentable {
                 textView.editorLanguage = language
                 textView.indentStyle = EditorIndentStyle.detect(text: text, language: language)
                 textView.dismissCompletion()
+                isSyncingFromModel = true
                 textView.string = text
+                isSyncingFromModel = false
                 textView.undoManager?.removeAllActions()
                 applyHighlighting(to: textView, language: language, search: search, fontSize: fontSize)
                 textView.scrollToBeginningOfDocument(nil)
@@ -199,7 +204,9 @@ struct CodeEditorSurface: NSViewRepresentable {
                 gutter?.needsDisplay = true
             } else if !isUpdatingFromView && textView.string != text {
                 let selected = textView.selectedRanges
+                isSyncingFromModel = true
                 textView.string = text
+                isSyncingFromModel = false
                 let length = (text as NSString).length
                 let clamped = selected.map { rangeVal -> NSValue in
                     let r = rangeVal.rangeValue
@@ -253,7 +260,10 @@ struct CodeEditorSurface: NSViewRepresentable {
         }
 
         func textDidChange(_ notification: Notification) {
-            guard let tv = notification.object as? EditorTextView else { return }
+            guard !isSyncingFromModel,
+                  let tv = notification.object as? EditorTextView,
+                  !currentFile.isEmpty,
+                  currentFile == parent.file else { return }
             let updated = tv.string
             isUpdatingFromView = true
             parent.text = updated

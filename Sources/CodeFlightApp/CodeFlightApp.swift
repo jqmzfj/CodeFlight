@@ -163,6 +163,9 @@ final class WorkbenchModel: ObservableObject {
     @Published var editorDraft = ""
     @Published var externalConflictPath: String?
     @Published var autoSaveNotice: String?
+    private(set) var loadedFileGeneration: UUID?
+    private(set) var dirtyFilePath: String?
+    private(set) var dirtyFileGeneration: UUID?
     @Published var diffContent = ""
     @Published var diffIsStaged = false
     @Published var historyCommit: String?
@@ -934,7 +937,8 @@ final class WorkbenchModel: ObservableObject {
         guard !showRunSettings, confirmSheetQuit == nil else { return }
         guard selectedProjectID != project.id, projects.contains(where: { $0.id == project.id }) else { return }
         guard canLeaveConflict(), canLeaveUnsavedEdits() else { return }
-        autoSaveTask?.cancel()
+        clearEditorDirtyState()
+        loadedFileGeneration = nil
         externalConflictPath = nil
         loadedFileRevision = nil
         editorDraft = ""
@@ -983,6 +987,8 @@ final class WorkbenchModel: ObservableObject {
             fileContent = cached.fileContent
             editorDraft = cached.fileContent
             loadedFileRevision = cached.selectedFile.isEmpty ? nil : FileRevision.read(cached.selectedFile)
+            loadedFileGeneration = cached.filePreviewDocument != nil ? UUID() : nil
+            clearEditorDirtyState()
             filePreviewDocument = cached.filePreviewDocument
             diffContent = cached.diffContent
             diffIsStaged = cached.diffIsStaged
@@ -1234,7 +1240,18 @@ final class WorkbenchModel: ObservableObject {
     static let inlineEditByteLimit = 512 * 1024
 
     var hasUnsavedEdits: Bool {
-        shouldUseInlineEditor && editorDraft != fileContent
+        shouldUseInlineEditor
+            && !selectedFile.isEmpty
+            && dirtyFilePath == selectedFile
+            && dirtyFileGeneration != nil
+            && dirtyFileGeneration == loadedFileGeneration
+            && editorDraft != fileContent
+    }
+
+    func clearEditorDirtyState() {
+        autoSaveTask?.cancel()
+        dirtyFilePath = nil
+        dirtyFileGeneration = nil
     }
 
     var shouldUseInlineEditor: Bool {
@@ -1263,7 +1280,7 @@ final class WorkbenchModel: ObservableObject {
         case .alertFirstButtonReturn:
             return flushAutoSave(forceOverwrite: true, scheduleGitRefresh: false)
         case .alertSecondButtonReturn:
-            autoSaveTask?.cancel()
+            clearEditorDirtyState()
             externalConflictPath = nil
             editorDraft = fileContent
             return true
@@ -1272,21 +1289,42 @@ final class WorkbenchModel: ObservableObject {
         }
     }
 
-    func updateEditorDraft(_ newValue: String, debounceNanoseconds: UInt64 = 600_000_000) {
+    func updateEditorDraft(_ newValue: String, forFile path: String? = nil, debounceNanoseconds: UInt64 = 600_000_000) {
+        if let path, path != selectedFile {
+            // Reject stale or cross-file edits from a previously displayed document.
+            return
+        }
+        guard shouldUseInlineEditor,
+              !selectedFile.isEmpty,
+              let generation = loadedFileGeneration,
+              loadedFileRevision != nil else {
+            return
+        }
         editorDraft = newValue
-        guard shouldUseInlineEditor else { return }
         if externalConflictPath == selectedFile {
-            // Keep conflict banner visible until resolved explicitly.
+            dirtyFilePath = selectedFile
+            dirtyFileGeneration = generation
             return
         }
         autoSaveTask?.cancel()
-        guard newValue != fileContent else { return }
+        guard newValue != fileContent else {
+            dirtyFilePath = nil
+            dirtyFileGeneration = nil
+            return
+        }
+        dirtyFilePath = selectedFile
+        dirtyFileGeneration = generation
         let expectedPath = selectedFile
         autoSaveTask = Task { @MainActor [weak self] in
             if debounceNanoseconds > 0 {
                 try? await Task.sleep(nanoseconds: debounceNanoseconds)
             }
-            guard !Task.isCancelled, let self, self.selectedFile == expectedPath else { return }
+            guard !Task.isCancelled,
+                  let self,
+                  self.selectedFile == expectedPath,
+                  self.loadedFileGeneration == generation,
+                  self.dirtyFilePath == expectedPath,
+                  self.dirtyFileGeneration == generation else { return }
             _ = self.flushAutoSave(forceOverwrite: false)
         }
     }
@@ -1294,14 +1332,26 @@ final class WorkbenchModel: ObservableObject {
     @discardableResult
     func flushAutoSave(forceOverwrite: Bool = false, scheduleGitRefresh: Bool = true) -> Bool {
         autoSaveTask?.cancel()
-        guard shouldUseInlineEditor, !selectedFile.isEmpty else { return true }
+        guard shouldUseInlineEditor,
+              !selectedFile.isEmpty,
+              dirtyFilePath == selectedFile,
+              dirtyFileGeneration != nil,
+              dirtyFileGeneration == loadedFileGeneration else {
+            return true
+        }
         guard editorDraft != fileContent else {
+            dirtyFilePath = nil
+            dirtyFileGeneration = nil
             externalConflictPath = nil
             return true
         }
+        guard let expectedRevision = loadedFileRevision else {
+            // Never write to disk without a verified baseline revision of the file.
+            return false
+        }
         let path = selectedFile
         let content = editorDraft
-        if !forceOverwrite, let expectedRevision = loadedFileRevision,
+        if !forceOverwrite,
            let diskRevision = FileRevision.read(path),
            diskRevision != expectedRevision {
             externalConflictPath = path
@@ -1314,6 +1364,8 @@ final class WorkbenchModel: ObservableObject {
                 ? FilePreviewDocument(text: "", kind: .empty)
                 : FilePreviewDocument(text: content, kind: .text)
             loadedFileRevision = FileRevision.read(path)
+            dirtyFilePath = nil
+            dirtyFileGeneration = nil
             externalConflictPath = nil
             showAutoSaveNotice()
             Task {
@@ -1338,7 +1390,7 @@ final class WorkbenchModel: ObservableObject {
     func reloadExternalFile() {
         guard !selectedFile.isEmpty else { return }
         let path = selectedFile
-        autoSaveTask?.cancel()
+        clearEditorDirtyState()
         externalConflictPath = nil
         Task {
             await PreviewCache.shared.invalidate(path: path)
@@ -1350,6 +1402,8 @@ final class WorkbenchModel: ObservableObject {
             fileContent = fresh.0.text
             editorDraft = fresh.0.text
             loadedFileRevision = fresh.1
+            loadedFileGeneration = UUID()
+            clearEditorDirtyState()
         }
     }
 
@@ -1534,7 +1588,8 @@ final class WorkbenchModel: ObservableObject {
     func openFilePath(_ path: String) {
         if selectedFile != path {
             guard canLeaveConflict(), canLeaveUnsavedEdits() else { return }
-            autoSaveTask?.cancel()
+            clearEditorDirtyState()
+            loadedFileGeneration = nil
             externalConflictPath = nil
             loadedFileRevision = nil
             editorDraft = ""
@@ -1553,7 +1608,13 @@ final class WorkbenchModel: ObservableObject {
         selectedFile = path
         diffContent = ""
         previewTask?.cancel()
-        if !keepContent { fileContent = ""; editorDraft = ""; filePreviewDocument = nil }
+        if !keepContent {
+            clearEditorDirtyState()
+            loadedFileGeneration = nil
+            fileContent = ""
+            editorDraft = ""
+            filePreviewDocument = nil
+        }
         previewTask = Task {
             if let cached = await PreviewCache.shared.value(for: path) {
                 guard !Task.isCancelled, selectedFile == path else { return }
@@ -1562,7 +1623,11 @@ final class WorkbenchModel: ObservableObject {
                 filePreviewDocument = cached
                 loadedFileRevision = FileRevision.read(path)
                 if fileContent != cached.text { fileContent = cached.text }
-                if !shouldKeepUserDraft { editorDraft = cached.text }
+                if !shouldKeepUserDraft {
+                    editorDraft = cached.text
+                    loadedFileGeneration = UUID()
+                    clearEditorDirtyState()
+                }
                 return
             }
             let preview = await Task.detached(priority: .userInitiated) {
@@ -1577,7 +1642,11 @@ final class WorkbenchModel: ObservableObject {
             filePreviewDocument = preview.0
             loadedFileRevision = preview.1
             if fileContent != preview.0.text { fileContent = preview.0.text }
-            if !shouldKeepUserDraft { editorDraft = preview.0.text }
+            if !shouldKeepUserDraft {
+                editorDraft = preview.0.text
+                loadedFileGeneration = UUID()
+                clearEditorDirtyState()
+            }
         }
     }
 

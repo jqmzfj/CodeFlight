@@ -781,12 +781,13 @@ struct WorkbenchView: View {
             } else if !model.diffContent.isEmpty {
                 GitDiffWorkspace(model: model)
             } else if model.shouldUseInlineEditor {
-                let resolvedLang = FileLanguageResolver.resolve(path: model.selectedFile)
+                let currentFilePath = model.selectedFile
+                let resolvedLang = FileLanguageResolver.resolve(path: currentFilePath)
                 let inlineEditor = CodeEditorSurface(
-                    file: model.selectedFile,
+                    file: currentFilePath,
                     text: Binding(
                         get: { model.editorDraft },
-                        set: { model.updateEditorDraft($0) }
+                        set: { model.updateEditorDraft($0, forFile: currentFilePath) }
                     ),
                     fontSize: model.editorFontSize,
                     language: resolvedLang,
