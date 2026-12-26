@@ -472,13 +472,21 @@ struct GitConflictEditor: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                TextEditor(text: $document.result)
-                    .font(.system(size: 12, design: .monospaced))
-                    .scrollContentBackground(.hidden)
-                    .padding(6)
-                    .disabled(model.isGitBusy)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(WorkbenchChrome.editor)
+                CodeEditorSurface(
+                    file: document.file,
+                    text: $document.result,
+                    fontSize: max(11, model.editorFontSize - 1),
+                    language: FileLanguageResolver.resolve(path: document.file),
+                    search: "",
+                    isEditable: !model.isGitBusy,
+                    onTextChange: { _ in },
+                    onSave: {
+                        if !model.isGitBusy && (!document.deleteResult && !resultHasMarkers) {
+                            model.saveConflictDocument()
+                        }
+                    }
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)

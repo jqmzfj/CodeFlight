@@ -39,3 +39,46 @@ enum FileSearchNavigator {
         return direction == .next ? first : (previous ?? last)
     }
 }
+
+enum EditorReplaceEngine {
+    /// Parses "42", "42:10", or "42,10" into 1-based line and optional column.
+    static func parseLineColumn(_ input: String) -> (line: Int, column: Int?)? {
+        let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let parts = trimmed.split(whereSeparator: { $0 == ":" || $0 == "," || $0 == " " })
+        guard let first = parts.first, let line = Int(first), line >= 1 else { return nil }
+        if parts.count >= 2, let col = Int(parts[1]), col >= 1 {
+            return (line, col)
+        }
+        return (line, nil)
+    }
+
+    /// Replaces the first occurrence of `query` in `text` (case-insensitive by default).
+    static func replaceNext(in text: String, query: String, replacement: String, caseSensitive: Bool = false) -> (updated: String, replaced: Bool) {
+        guard !query.isEmpty else { return (text, false) }
+        let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
+        guard let range = text.range(of: query, options: options) else { return (text, false) }
+        var updated = text
+        updated.replaceSubrange(range, with: replacement)
+        return (updated, true)
+    }
+
+    /// Replaces every non-overlapping occurrence of `query` in `text` and returns the count.
+    static func replaceAll(in text: String, query: String, replacement: String, caseSensitive: Bool = false) -> (updated: String, count: Int) {
+        guard !query.isEmpty else { return (text, 0) }
+        let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
+        var result = ""
+        result.reserveCapacity(text.count)
+        var count = 0
+        var cursor = text.startIndex
+        while cursor < text.endIndex, let range = text.range(of: query, options: options, range: cursor..<text.endIndex) {
+            result.append(contentsOf: text[cursor..<range.lowerBound])
+            result.append(replacement)
+            count += 1
+            cursor = range.upperBound
+        }
+        guard count > 0 else { return (text, 0) }
+        result.append(contentsOf: text[cursor..<text.endIndex])
+        return (result, count)
+    }
+}

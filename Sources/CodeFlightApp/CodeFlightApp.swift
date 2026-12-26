@@ -174,6 +174,10 @@ final class WorkbenchModel: ObservableObject {
     @Published var gitBlameTarget: GitBlameTarget?
     @Published var conflictDocument: GitConflictDocument?
     @Published var showConflictListSheet = false
+    @Published var showProjectTextSearch = false
+    @Published var showGoToLineSheet = false
+    @Published var openReplaceRequest = UUID()
+    @Published var pendingLineTarget: EditorLineTarget?
     @Published var pushRejectedContext: GitPushRejectedContext?
     @Published var pendingPushAfterConflict: GitPushRejectedContext?
     @Published var gitOperationState: GitOperationState?
@@ -995,6 +999,9 @@ final class WorkbenchModel: ObservableObject {
         gitFileHistoryPath = nil
         conflictDocument = nil
         showConflictListSheet = false
+        showProjectTextSearch = false
+        showGoToLineSheet = false
+        pendingLineTarget = nil
         pushRejectedContext = nil
         pendingPushAfterConflict = nil
         gitOperationState = nil
@@ -1670,6 +1677,14 @@ final class WorkbenchModel: ObservableObject {
     func openFile(_ item: FileItem) {
         guard !item.isDirectory else { return }
         openFilePath(item.path)
+    }
+
+    func openFileAtLine(_ path: String, line: Int, column: Int? = nil) {
+        let target = EditorLineTarget(file: path, line: line, column: column)
+        if selectedFile != path || !diffContent.isEmpty || conflictDocument != nil {
+            openFilePath(path)
+        }
+        pendingLineTarget = target
     }
 
     func openFilePath(_ path: String) {
@@ -3307,6 +3322,8 @@ struct WorkbenchCommands: Commands {
                 .keyboardShortcut("0", modifiers: .command)
             Button(Copy.t("快速打开文件", "Go to File", language: model.language)) { model.fileSearchFocusRequest = UUID() }
                 .keyboardShortcut("p", modifiers: .command)
+            Button(Copy.t("项目内全局搜索…", "Find in Files…", language: model.language)) { model.showProjectTextSearch = true }
+                .keyboardShortcut("f", modifiers: [.command, .shift]).disabled(model.selectedProjectID == nil)
             Button(Copy.t("聚焦终端", "Focus Terminal", language: model.language)) { model.focusTerminal() }
                 .keyboardShortcut("2", modifiers: .command).disabled(model.selectedProjectID == nil)
             Button(Copy.t("新建终端会话", "New Terminal Session", language: model.language)) { model.focusTerminal(newSession: true) }
@@ -3384,6 +3401,11 @@ struct WorkbenchCommands: Commands {
                 .disabled(model.selectedProjectID == nil)
         }
         CommandMenu(Copy.t("编辑器", "Editor", language: model.language)) {
+            Button(Copy.t("查找并替换…", "Find and Replace…", language: model.language)) { model.openReplaceRequest = UUID() }
+                .keyboardShortcut("f", modifiers: [.command, .option]).disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("跳转行号…", "Go to Line…", language: model.language)) { model.showGoToLineSheet = true }
+                .keyboardShortcut("l", modifiers: .command).disabled(!model.shouldUseInlineEditor)
+            Divider()
             Button(Copy.t("放大字号", "Increase Font Size", language: model.language)) { model.adjustEditorFontSize(by: 1) }
                 .keyboardShortcut("+", modifiers: .command).disabled(model.selectedFile.isEmpty)
             Button(Copy.t("缩小字号", "Decrease Font Size", language: model.language)) { model.adjustEditorFontSize(by: -1) }

@@ -31,7 +31,11 @@ struct WorkbenchView: View {
     @State private var expandedFileItems: [UUID: Set<String>] = [:]
     @State private var fileSearch = ""
     @State private var showEditorSearch = false
+    @State private var showEditorReplace = false
     @State private var editorSearch = ""
+    @State private var editorReplaceText = ""
+    @State private var editorReplaceCaseSensitive = false
+    @State private var editorReplaceStatus: String?
     @State private var editorNavigation: FileSearchNavigation?
     enum RichPreviewMode: String { case source, split, preview }
     @State private var markdownViewMode: RichPreviewMode = .split
@@ -39,6 +43,7 @@ struct WorkbenchView: View {
     @State private var editorCursorLine = 1
     @State private var editorCursorColumn = 1
     @FocusState private var editorSearchFocused: Bool
+    @FocusState private var editorReplaceFocused: Bool
     @FocusState private var fileSearchFocused: Bool
     @State private var previewSnapshot: PreviewSearchSnapshot?
     @State private var draggingProjectID: UUID?
@@ -134,7 +139,18 @@ struct WorkbenchView: View {
         .sheet(isPresented: $model.showCloneSheet) { GitCloneSheet(model: model) }
         .sheet(item: $model.gitSyncKind) { kind in GitSyncSheet(model: model, kind: kind) }
         .sheet(isPresented: $model.showConflictListSheet) { GitConflictListSheet(model: model) }
+        .sheet(isPresented: $model.showProjectTextSearch) { ProjectTextSearchSheet(model: model) }
+        .sheet(isPresented: $model.showGoToLineSheet) { GoToLineSheet(model: model) }
         .sheet(item: $model.pushRejectedContext) { context in GitPushRejectedSheet(model: model, context: context) }
+        .onChange(of: model.openReplaceRequest) { _ in
+            guard canSearchPreview, model.shouldUseInlineEditor else { return }
+            showEditorSearch = true
+            showEditorReplace = true
+            editorReplaceStatus = nil
+            DispatchQueue.main.async {
+                if editorSearch.isEmpty { editorSearchFocused = true } else { editorReplaceFocused = true }
+            }
+        }
         .sheet(isPresented: $model.showSettings) { SettingsView(model: model, backdrop: backdrop) }
         .sheet(isPresented: $model.showCommandPalette, onDismiss: { model.completePaletteDismissal() }) { CommandPaletteView(model: model) }
         .sheet(isPresented: $showBranchSheet) { BranchSheet(model: model) }
@@ -750,6 +766,9 @@ struct WorkbenchView: View {
     private var content: some View {
         VStack(spacing: 0) {
             editorTabs
+            if showEditorSearch && showEditorReplace && model.shouldUseInlineEditor {
+                editorReplaceBar
+            }
             if model.externalConflictPath == model.selectedFile, !model.selectedFile.isEmpty {
                 HStack(spacing: 10) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -795,6 +814,7 @@ struct WorkbenchView: View {
                     language: resolvedLang,
                     search: editorSearch,
                     navigation: editorNavigation?.file == model.selectedFile ? editorNavigation : nil,
+                    goToLine: model.pendingLineTarget?.file == currentFilePath ? model.pendingLineTarget : nil,
                     onTextChange: { _ in },
                     onSave: { _ = model.flushAutoSave() },
                     onCursorChange: { line, column in
@@ -955,6 +975,19 @@ struct WorkbenchView: View {
                             .keyboardShortcut("g", modifiers: .command)
                             .disabled(!canNavigate)
                     }
+                    if model.shouldUseInlineEditor {
+                        Button {
+                            showEditorReplace.toggle()
+                            editorReplaceStatus = nil
+                            if showEditorReplace { DispatchQueue.main.async { editorReplaceFocused = true } }
+                        } label: {
+                            Image(systemName: "arrow.2.squarepath")
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(showEditorReplace ? Color.accentColor : .secondary)
+                        }
+                        .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
+                        .help(Copy.t("切换替换栏 ⌥⌘F", "Toggle Replace ⌥⌘F", language: model.language))
+                    }
                     Button(action: closeEditorSearch) { Image(systemName: "xmark").font(.system(size: 8.5)) }
                         .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
                         .accessibilityLabel(Copy.t("关闭搜索", "Close search", language: model.language))
@@ -999,11 +1032,106 @@ struct WorkbenchView: View {
         editorNavigation = FileSearchNavigation(file: model.selectedFile, direction: direction)
     }
 
+    private var editorReplaceBar: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "arrow.2.squarepath")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            TextField(Copy.t("替换为…", "Replace with…", language: model.language), text: $editorReplaceText)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .frame(minWidth: 120, idealWidth: 200, maxWidth: 260)
+                .padding(.horizontal, 7)
+                .frame(height: 22)
+                .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(editorReplaceFocused ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 0.75)
+                )
+                .focused($editorReplaceFocused)
+                .onExitCommand { closeEditorSearch() }
+                .onSubmit { performReplaceNext() }
+
+            Toggle(isOn: $editorReplaceCaseSensitive) {
+                Text("Aa").font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+            }
+            .toggleStyle(.button)
+            .controlSize(.mini)
+            .help(Copy.t("区分大小写", "Match Case", language: model.language))
+
+            Button(Copy.t("替换", "Replace", language: model.language)) { performReplaceNext() }
+                .controlSize(.small)
+                .disabled(editorSearch.isEmpty)
+
+            Button(Copy.t("全部替换", "Replace All", language: model.language)) { performReplaceAll() }
+                .controlSize(.small)
+                .disabled(editorSearch.isEmpty)
+
+            if let editorReplaceStatus {
+                Text(editorReplaceStatus)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                showEditorReplace = false
+                editorReplaceStatus = nil
+            } label: {
+                Image(systemName: "xmark").font(.system(size: 8.5))
+            }
+            .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
+            .help(Copy.t("隐藏替换栏", "Hide Replace", language: model.language))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(WorkbenchChrome.panel)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
+        }
+    }
+
+    private func performReplaceNext() {
+        guard !editorSearch.isEmpty, model.shouldUseInlineEditor else { return }
+        let file = model.selectedFile
+        let res = EditorReplaceEngine.replaceNext(
+            in: model.editorDraft,
+            query: editorSearch,
+            replacement: editorReplaceText,
+            caseSensitive: editorReplaceCaseSensitive
+        )
+        if res.replaced {
+            model.updateEditorDraft(res.updated, forFile: file)
+            editorReplaceStatus = Copy.t("已替换 1 处", "Replaced 1 match", language: model.language)
+        } else {
+            editorReplaceStatus = Copy.t("未找到匹配项", "No match found", language: model.language)
+        }
+    }
+
+    private func performReplaceAll() {
+        guard !editorSearch.isEmpty, model.shouldUseInlineEditor else { return }
+        let file = model.selectedFile
+        let res = EditorReplaceEngine.replaceAll(
+            in: model.editorDraft,
+            query: editorSearch,
+            replacement: editorReplaceText,
+            caseSensitive: editorReplaceCaseSensitive
+        )
+        if res.count > 0 {
+            model.updateEditorDraft(res.updated, forFile: file)
+            editorReplaceStatus = Copy.t("已替换 \(res.count) 处", "Replaced \(res.count) matches", language: model.language)
+        } else {
+            editorReplaceStatus = Copy.t("未找到匹配项", "No match found", language: model.language)
+        }
+    }
+
     private func closeEditorSearch() {
         editorNavigation = nil
         showEditorSearch = false
+        showEditorReplace = false
+        editorReplaceStatus = nil
         editorSearch = ""
         editorSearchFocused = false
+        editorReplaceFocused = false
     }
 
     private var displayFileName: String {
@@ -1131,8 +1259,14 @@ struct WorkbenchView: View {
             }
             if !model.selectedFile.isEmpty {
                 if model.diffContent.isEmpty && model.shouldUseInlineEditor {
-                    Text("Ln \(editorCursorLine), Col \(editorCursorColumn)")
-                        .monospacedDigit()
+                    Button {
+                        model.showGoToLineSheet = true
+                    } label: {
+                        Text("Ln \(editorCursorLine), Col \(editorCursorColumn)")
+                            .monospacedDigit()
+                    }
+                    .buttonStyle(.plain)
+                    .help(Copy.t("跳转到行号 ⌘L", "Go to Line ⌘L", language: model.language))
                     Rectangle().fill(WorkbenchChrome.quietSeparator).frame(width: 1, height: 10)
                 }
                 Text(model.diffContent.isEmpty ? (model.shouldUseInlineEditor || searchableDocument != nil || model.filePreviewDocument?.kind == .empty ? Copy.t("\(fileLineCount) 行", "\(fileLineCount) lines", language: model.language) : "—") : Copy.t("差异", "Diff", language: model.language))

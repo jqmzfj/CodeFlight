@@ -12,6 +12,8 @@ struct CodeEditorSurface: NSViewRepresentable {
     let language: String
     let search: String
     var navigation: FileSearchNavigation? = nil
+    var goToLine: EditorLineTarget? = nil
+    var isEditable: Bool = true
     let onTextChange: (String) -> Void
     let onSave: () -> Void
     var onCursorChange: ((Int, Int) -> Void)? = nil
@@ -85,6 +87,8 @@ struct CodeEditorSurface: NSViewRepresentable {
             language: language,
             search: search,
             navigation: navigation,
+            goToLine: goToLine,
+            isEditable: isEditable,
             colorScheme: colorScheme
         )
     }
@@ -109,6 +113,7 @@ struct CodeEditorSurface: NSViewRepresentable {
         private var currentFontSize: CGFloat = 13
         private var currentColorScheme: ColorScheme?
         private var lastNavigationID: UUID?
+        private var lastLineTargetID: UUID?
         private var highlightTask: Task<Void, Never>?
         private var scrollHighlightTask: Task<Void, Never>?
         private var boundsObserver: NSObjectProtocol?
@@ -179,9 +184,10 @@ struct CodeEditorSurface: NSViewRepresentable {
             notifyCursorPosition(for: textView)
         }
 
-        func sync(file: String, text: String, fontSize: CGFloat, language: String, search: String, navigation: FileSearchNavigation?, colorScheme: ColorScheme) {
+        func sync(file: String, text: String, fontSize: CGFloat, language: String, search: String, navigation: FileSearchNavigation?, goToLine: EditorLineTarget?, isEditable: Bool, colorScheme: ColorScheme) {
             guard let textView else { return }
             textView.onSave = parent.onSave
+            textView.isEditable = isEditable
             textView.backgroundColor = WorkbenchChrome.editorColor
             scrollView?.backgroundColor = WorkbenchChrome.editorColor
 
@@ -241,6 +247,42 @@ struct CodeEditorSurface: NSViewRepresentable {
                 lastNavigationID = navigation.id
                 navigateSearch(in: textView, query: search, direction: navigation.direction)
             }
+            if let goToLine, goToLine.file == file, goToLine.id != lastLineTargetID {
+                lastLineTargetID = goToLine.id
+                scrollToLine(goToLine.line, column: goToLine.column, in: textView)
+            }
+        }
+
+        private func scrollToLine(_ targetLine: Int, column: Int?, in textView: EditorTextView) {
+            let ns = textView.string as NSString
+            let length = ns.length
+            var currentLine = 1
+            var lineStart = 0
+            while currentLine < targetLine && lineStart < length {
+                let lineRange = ns.lineRange(for: NSRange(location: lineStart, length: 0))
+                lineStart = NSMaxRange(lineRange)
+                currentLine += 1
+            }
+            let clampedStart = min(lineStart, length)
+            let lineRange = ns.lineRange(for: NSRange(location: clampedStart, length: 0))
+            let colOffset = max(0, (column ?? 1) - 1)
+            let targetLocation = min(lineRange.location + colOffset, max(lineRange.location, NSMaxRange(lineRange) - (lineRange.length > 0 && ns.character(at: NSMaxRange(lineRange) - 1) == 10 ? 1 : 0)))
+            let selection = NSRange(location: min(targetLocation, length), length: 0)
+            textView.setSelectedRange(selection)
+            textView.scrollRangeToVisible(lineRange)
+            if let layoutManager = textView.layoutManager, let textContainer = textView.textContainer, let scrollView {
+                layoutManager.ensureLayout(for: textContainer)
+                let glyphRange = layoutManager.glyphRange(forCharacterRange: lineRange, actualCharacterRange: nil)
+                let lineRect = layoutManager.boundingRect(forGlyphRange: glyphRange, in: textContainer)
+                let visibleHeight = scrollView.contentView.bounds.height
+                let centeredY = max(0, lineRect.midY + textView.textContainerInset.height - visibleHeight * 0.4)
+                scrollView.contentView.scroll(to: NSPoint(x: 0, y: centeredY))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            }
+            textView.window?.makeFirstResponder(textView)
+            gutter?.needsDisplay = true
+            textView.needsDisplay = true
+            notifyCursorPosition(for: textView)
         }
 
         func undoManager(for view: NSTextView) -> UndoManager? {
