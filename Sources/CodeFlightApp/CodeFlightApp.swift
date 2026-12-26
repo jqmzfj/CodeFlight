@@ -558,6 +558,13 @@ final class WorkbenchModel: ObservableObject {
 
     func syncGit(_ kind: GitSyncKind, remote: String, branch: String, setUpstream: Bool, strategy: GitPullStrategy, autoStash: Bool = false, credentials: GitCredentials = GitCredentials(), forceSnapshot: GitForcePushSnapshot? = nil, completion: @escaping @MainActor (CommandResult) -> Void) {
         guard let project = selectedProject, !isGitBusy else { completion(CommandResult(output: "Git 正忙，请稍后重试。 / Git is busy. Try again shortly.", status: 1)); return }
+        if kind == .pull {
+            guard canLeaveConflict(), canLeaveUnsavedEdits() else {
+                completion(CommandResult(output: "已取消拉取以保护未保存的修改或冲突结果。 / Pull cancelled to protect unsaved edits or conflict resolution.", status: 1))
+                return
+            }
+            conflictDocument = nil
+        }
         if let forceSnapshot, kind != .push || forceSnapshot.destination.remote != remote || forceSnapshot.destination.branch != branch {
             completion(CommandResult(output: "推送目标已改变，请重新打开推送窗口。 / Push target changed. Reopen the push dialog.", status: 1)); return
         }
@@ -1684,7 +1691,9 @@ final class WorkbenchModel: ObservableObject {
         if selectedFile != path || !diffContent.isEmpty || conflictDocument != nil {
             openFilePath(path)
         }
-        pendingLineTarget = target
+        if selectedFile == path && diffContent.isEmpty && conflictDocument == nil {
+            pendingLineTarget = target
+        }
     }
 
     func openFilePath(_ path: String) {
