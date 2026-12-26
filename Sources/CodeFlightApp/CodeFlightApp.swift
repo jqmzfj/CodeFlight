@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        DiagnosticLogger.shared.installUncaughtExceptionHandler()
         NSWindow.allowsAutomaticWindowTabbing = false
 
     }
@@ -140,7 +141,14 @@ final class WorkbenchModel: ObservableObject {
     @Published var showCommandPalette = false
     var pendingPaletteAction: PendingPaletteAction?
     @Published var showSettings = false
-    @Published var errorMessage: String? { didSet { errorConsoleReference = nil } }
+    @Published var errorMessage: String? {
+        didSet {
+            errorConsoleReference = nil
+            if let msg = errorMessage, !msg.isEmpty {
+                DiagnosticLogger.shared.logError(category: "ui", message: msg)
+            }
+        }
+    }
     var errorConsoleReference: GitConsoleReference?
     @Published var gitConsoleEntries: [UUID: [GitConsoleEntry]] = [:]
     @Published var selectedGitConsoleEntryIDs: [UUID: UUID] = [:]
@@ -619,6 +627,7 @@ final class WorkbenchModel: ObservableObject {
         guard !gitBusyProjects.contains(project.id) else { return }
         let hadConflictsBefore = selectedProjectID == project.id && gitChanges.contains(where: \.isConflicted)
         let operationTitle = GitConsoleTitle.title(label, language: language)
+        let startedAt = Date()
         gitBusyProjects.insert(project.id)
         gitBusyTitles[project.id] = operationTitle
         let entryID = beginGitConsoleEntry(projectID: project.id, title: operationTitle)
@@ -628,7 +637,12 @@ final class WorkbenchModel: ObservableObject {
                 gitBusyTitles.removeValue(forKey: project.id)
             }
             let rawResult = await operation()
+            let elapsed = Date().timeIntervalSince(startedAt)
             let result = CommandResult(output: GitDiagnosticRedactor.redact(rawResult.output), status: rawResult.status, truncated: rawResult.truncated)
+            if result.status != 0 {
+                DiagnosticLogger.shared.logError(category: "git.\(label)", message: "exit=\(result.status) \(result.output)")
+            }
+            DiagnosticLogger.shared.logSlowOperation(category: "git", label: label, durationSeconds: elapsed)
             finishGitConsoleEntry(entryID, projectID: project.id, result: result, presentError: presentError)
             guard selectedProjectID == project.id else { completion?(result); return }
             if refreshAll {
@@ -3517,6 +3531,18 @@ struct WorkbenchCommands: Commands {
             Button(Copy.t("恢复默认字号", "Reset Font Size", language: model.language)) { model.resetEditorFontSize() }
                 .keyboardShortcut("0", modifiers: [.command, .option]).disabled(model.selectedFile.isEmpty)
             Text(Copy.t("当前字号：\(Int(model.editorFontSize)) pt", "Current size: \(Int(model.editorFontSize)) pt", language: model.language))
+        }
+        CommandGroup(replacing: .help) {
+            Button(Copy.t("打开诊断日志目录…", "Open Diagnostic Logs Folder…", language: model.language)) {
+                DiagnosticLogger.shared.openLogsFolder()
+            }
+            Button(Copy.t("复制诊断信息", "Copy Diagnostic Report", language: model.language)) {
+                DiagnosticLogger.shared.copyDiagnosticReportToPasteboard()
+                model.gitFeedbackBanner = GitFeedbackBanner(
+                    message: Copy.t("已复制诊断信息到剪贴板", "Diagnostic report copied to clipboard", language: model.language),
+                    hasIncoming: false
+                )
+            }
         }
     }
 

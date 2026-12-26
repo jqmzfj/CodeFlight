@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var updateState: UpdateState = .idle
+    @State private var copiedDiagnostics = false
 
     private enum UpdateState {
         case idle, checking, current, available(CodeFlightRelease, URL), failed(String)
@@ -148,6 +149,26 @@ struct SettingsView: View {
                             Text(body).font(.caption).foregroundStyle(.secondary).lineLimit(3)
                         }
                         Text(text("更新来自 GitHub Releases，下载和安装由你确认。", "Updates come from GitHub Releases and require your confirmation to download and install."))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    section(text("诊断与日志", "Diagnostics & Logs")) {
+                        HStack(spacing: 10) {
+                            Button(text("打开日志目录", "Open Logs Folder")) {
+                                DiagnosticLogger.shared.openLogsFolder()
+                            }
+                            .controlSize(.small)
+                            Button(copiedDiagnostics ? text("已复制诊断信息", "Copied") : text("复制诊断信息", "Copy Diagnostic Report")) {
+                                DiagnosticLogger.shared.copyDiagnosticReportToPasteboard()
+                                copiedDiagnostics = true
+                                Task { @MainActor in
+                                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                                    copiedDiagnostics = false
+                                }
+                            }
+                            .controlSize(.small)
+                            Spacer()
+                        }
+                        Text(text("仅在发生错误或慢操作时写入本地脱敏日志（~/Library/Logs/CodeFlight，上限 6 MB），绝不自动上传。", "Writes redacted local logs only on errors or slow operations (~/Library/Logs/CodeFlight, max 6 MB). Never uploaded automatically."))
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }.padding(20).frame(maxWidth: .infinity, alignment: .leading)
