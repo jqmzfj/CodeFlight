@@ -811,7 +811,7 @@ final class CodeFlightAppTests: XCTestCase {
         XCTAssertTrue(model.replaceRunConfigurations([config], selectedID: config.id, projectID: project.id))
         config.name = "renamed"
         XCTAssertTrue(model.replaceRunConfigurations([config], selectedID: config.id, projectID: project.id))
-        let data = try Data(contentsOf: root.appendingPathComponent(".git-workbench/run-config.json"))
+        let data = try Data(contentsOf: root.appendingPathComponent(".codeflight/run-config.json"))
         let saved = try JSONDecoder().decode([RunConfiguration].self, from: data)
         XCTAssertEqual(saved.count, 1)
         XCTAssertEqual(saved.first?.id, config.id)

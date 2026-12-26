@@ -136,7 +136,7 @@ extension GitService {
         do {
             let original = try Data(contentsOf: configURL)
             let permissions = try FileManager.default.attributesOfItem(atPath: configURL.path)[.posixPermissions]
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("git-workbench-submodule-" + UUID().uuidString)
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("codeflight-submodule-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: directory) }
             let prepared = directory.appendingPathComponent("gitmodules")

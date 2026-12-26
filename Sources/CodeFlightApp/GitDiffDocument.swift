@@ -135,7 +135,7 @@ extension GitService {
         guard let patch = document.patch(hunk: hunk) else { return CommandResult(output: "此差异不支持按块暂存，请按文件操作。 / Use file staging for this diff.", status: 1) }
         let directory = await CommandRunner.run(command: "git rev-parse --absolute-git-dir", cwd: path)
         guard directory.status == 0 else { return directory }
-        let url = URL(fileURLWithPath: directory.output.trimmingCharacters(in: .whitespacesAndNewlines)).appendingPathComponent("git-workbench-patch-" + UUID().uuidString)
+        let url = URL(fileURLWithPath: directory.output.trimmingCharacters(in: .whitespacesAndNewlines)).appendingPathComponent("codeflight-patch-" + UUID().uuidString)
         do { try Data(patch.utf8).write(to: url, options: .withoutOverwriting) }
         catch { return CommandResult(output: error.localizedDescription, status: 1) }
         defer { try? FileManager.default.removeItem(at: url) }

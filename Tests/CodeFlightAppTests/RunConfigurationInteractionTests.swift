@@ -103,7 +103,7 @@ final class RunConfigurationInteractionTests: XCTestCase {
         m.projects = [p]; m.selectedProjectID = p.id
         let config = RunConfiguration(name: "valid", command: "printf ok", workingDirectory: "")
         XCTAssertTrue(m.replaceRunConfigurations([config], selectedID: config.id, projectID: p.id))
-        let url = root.appendingPathComponent(".git-workbench/run-config.json"); let before = try Data(contentsOf: url)
+        let url = root.appendingPathComponent(".codeflight/run-config.json"); let before = try Data(contentsOf: url)
         var invalid = config; invalid.environment = ["BAD-KEY": "secret-must-not-appear"]
         XCTAssertFalse(m.replaceRunConfigurations([invalid], selectedID: invalid.id, projectID: p.id))
         XCTAssertFalse(m.errorMessage?.contains("secret-must-not-appear") == true)

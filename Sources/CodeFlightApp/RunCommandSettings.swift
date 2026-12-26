@@ -116,7 +116,7 @@ struct RunCommandSettings: View {
                     configurations = saved
                 } else {
                     configurations = []
-                    loadError = text("已保存的配置无法读取。请先检查 .git-workbench/run-config.json，当前不会覆盖该文件。", "Saved configurations cannot be read. Check .git-workbench/run-config.json before saving.")
+                    loadError = text("已保存的配置无法读取。请先检查 .codeflight/run-config.json，当前不会覆盖该文件。", "Saved configurations cannot be read. Check .codeflight/run-config.json before saving.")
                 }
             } else { configurations = project.runConfigurations }
             environments = Dictionary(configurations.map { ($0.id, EnvironmentParser.serialize($0.environment)) }, uniquingKeysWith: { first, _ in first })
@@ -181,7 +181,7 @@ struct RunCommandSettings: View {
         guard FileManager.default.fileExists(atPath: configurationURL.path) else { return nil }
         return FilePreviewReader.readRange(path: configurationURL.path, offset: 0, count: 1024 * 1024 + 1)
     }
-    private var configurationURL: URL { URL(fileURLWithPath: projectPath).appendingPathComponent(".git-workbench/run-config.json") }
+    private var configurationURL: URL { URL(fileURLWithPath: projectPath).appendingPathComponent(".codeflight/run-config.json") }
     private func requestClose() { if dirty { showDiscardConfirmation = true } else { dismiss() } }
     private func confirmQuit() -> Bool {
         guard dirty else { dismiss(); return true }

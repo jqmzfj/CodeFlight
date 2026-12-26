@@ -1284,13 +1284,21 @@ final class WorkbenchModel: ObservableObject {
     private func saveRecentProjects() { UserDefaults.standard.set(projects.map(\.path), forKey: "recentProjectPaths") }
 
     private func runConfigURL(for path: String) -> URL {
+        URL(fileURLWithPath: path).appendingPathComponent(".codeflight/run-config.json")
+    }
+
+    private func legacyRunConfigURL(for path: String) -> URL {
         URL(fileURLWithPath: path).appendingPathComponent(".git-workbench/run-config.json")
     }
 
-    private func runConfigFileExists(for path: String) -> Bool { FileManager.default.fileExists(atPath: runConfigURL(for: path).path) }
+    private func runConfigFileExists(for path: String) -> Bool {
+        FileManager.default.fileExists(atPath: runConfigURL(for: path).path)
+            || FileManager.default.fileExists(atPath: legacyRunConfigURL(for: path).path)
+    }
 
     private func loadRunConfigurations(for path: String) -> [RunConfiguration] {
-        let url = runConfigURL(for: path)
+        let primary = runConfigURL(for: path)
+        let url = FileManager.default.fileExists(atPath: primary.path) ? primary : legacyRunConfigURL(for: path)
         let data = FilePreviewReader.readRange(path: url.path, offset: 0, count: 1024 * 1024 + 1)
         guard let configs = RunConfigurationValidation.decodeSaved(data) else { return [] }
         return configs

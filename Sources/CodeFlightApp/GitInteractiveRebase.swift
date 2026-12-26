@@ -132,7 +132,7 @@ extension GitService {
                 default: lines.append("\(step.action.rawValue) \(step.id)")
                 }
             }
-            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("git-workbench-rebase-" + UUID().uuidString)
+            let directory = FileManager.default.temporaryDirectory.appendingPathComponent("codeflight-rebase-" + UUID().uuidString)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             defer { try? FileManager.default.removeItem(at: directory) }
             let todo = directory.appendingPathComponent("todo")
