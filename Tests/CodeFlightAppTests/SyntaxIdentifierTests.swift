@@ -40,8 +40,8 @@ final class SyntaxIdentifierTests: XCTestCase {
         let value = SyntaxHighlighter.attributed(text, language: "xml")
         let source = text as NSString
         XCTAssertEqual(value.attribute(.foregroundColor, at: source.range(of: "<!--").location, effectiveRange: nil) as? NSColor, SyntaxPalette.comment)
-        XCTAssertEqual(value.attribute(.foregroundColor, at: source.range(of: "<project").location, effectiveRange: nil) as? NSColor, SyntaxPalette.keyword)
-        XCTAssertEqual(value.attribute(.foregroundColor, at: source.range(of: "artifactId").location, effectiveRange: nil) as? NSColor, SyntaxPalette.type)
+        XCTAssertEqual(value.attribute(.foregroundColor, at: source.range(of: "<project").location, effectiveRange: nil) as? NSColor, SyntaxPalette.tag)
+        XCTAssertEqual(value.attribute(.foregroundColor, at: source.range(of: "artifactId").location, effectiveRange: nil) as? NSColor, SyntaxPalette.property)
         XCTAssertEqual(value.attribute(.foregroundColor, at: source.range(of: "\"demo\"").location, effectiveRange: nil) as? NSColor, SyntaxPalette.string)
     }
 }

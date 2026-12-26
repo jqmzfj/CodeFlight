@@ -165,6 +165,10 @@ struct PDFFilePreviewView: NSViewRepresentable {
         }
         view.backgroundColor = WorkbenchChrome.editorColor
     }
+
+    static func dismantleNSView(_ view: PDFView, coordinator: ()) {
+        view.document = nil
+    }
 }
 
 // MARK: - CSV / TSV Lightweight Table Preview
@@ -376,5 +380,10 @@ private struct QuickLookRepresentable: NSViewRepresentable {
         if (view.previewItem as? URL) != url {
             view.previewItem = url as NSURL
         }
+    }
+
+    static func dismantleNSView(_ view: QLPreviewView, coordinator: ()) {
+        view.previewItem = nil
+        view.close()
     }
 }

@@ -698,7 +698,22 @@ final class WorkbenchModel: ObservableObject {
     }
 
     func runBatchGitOperation(_ project: Project, action: GitFileAction, changes: [GitChange]) {
-        runGitOperation(project, label: "batch.\(action)", refreshAll: action == .discard) { await GitService.batchFileAction(action, changes: changes, at: project.path) }
+        if action == .discard {
+            clearEditorDirtyState()
+            loadedFileGeneration = nil
+        } else {
+            guard canLeaveUnsavedEdits() else { return }
+        }
+        runGitOperation(project, label: "batch.\(action)", refreshAll: action == .discard) {
+            let res = await GitService.batchFileAction(action, changes: changes, at: project.path)
+            if action == .discard {
+                for change in changes {
+                    let full = URL(fileURLWithPath: project.path).appendingPathComponent(change.path).path
+                    await PreviewCache.shared.invalidate(path: full)
+                }
+            }
+            return res
+        }
     }
 
     func gitFileAction(_ action: GitFileAction, path: String, isUntracked: Bool = false) {
@@ -706,19 +721,35 @@ final class WorkbenchModel: ObservableObject {
         if action == .stage, gitChanges.contains(where: { $0.path == path && $0.isConflicted }) {
             markConflictResolved(GitChange(path: path, state: "UU")); return
         }
-        if action == .discard && !confirmDestructive(title: language == .chinese ? "丢弃文件修改？" : "Discard file changes?", message: language == .chinese ? "此操作无法撤销。" : "This action cannot be undone.") { return }
+        if action == .discard {
+            guard confirmDestructive(title: language == .chinese ? "丢弃文件修改？" : "Discard file changes?", message: language == .chinese ? "此操作无法撤销。" : "This action cannot be undone.") else { return }
+            clearEditorDirtyState()
+            loadedFileGeneration = nil
+        } else {
+            guard canLeaveUnsavedEdits() else { return }
+        }
         let originalPath = gitChanges.first(where: { $0.path == path })?.originalPath
-        runGitOperation(project, label: "file.\(action)", refreshAll: action == .discard) { await GitService.fileAction(action, path: path, at: project.path, isUntracked: isUntracked, originalPath: originalPath) }
+        runGitOperation(project, label: "file.\(action)", refreshAll: action == .discard) {
+            let res = await GitService.fileAction(action, path: path, at: project.path, isUntracked: isUntracked, originalPath: originalPath)
+            if action == .discard {
+                let full = URL(fileURLWithPath: project.path).appendingPathComponent(path).path
+                await PreviewCache.shared.invalidate(path: full)
+            }
+            return res
+        }
     }
 
     func stashAction(_ action: GitStashAction, stash: GitStash, restoreIndex: Bool = false, completion: (@MainActor (CommandResult) -> Void)? = nil) {
         guard let project = selectedProject, !isGitBusy, canLeaveConflict() else { return }
+        if action != .drop {
+            guard canLeaveUnsavedEdits() else { return }
+        }
         if action == .drop, !confirmDestructive(title: language == .chinese ? "丢弃 Stash？" : "Drop stash?", message: "\(stash.reference) · \(stash.message)") { return }
         runGitOperation(project, label: "stash.\(action)", presentError: completion == nil, completion: completion) { await GitService.stashAction(action, stash: stash, restoreIndex: restoreIndex, at: project.path) }
     }
 
     func saveStash(message: String, includeUntracked: Bool, keepIndex: Bool, completion: (@MainActor (CommandResult) -> Void)? = nil) {
-        guard let project = selectedProject, !isGitBusy, canLeaveConflict() else { return }
+        guard let project = selectedProject, !isGitBusy, canLeaveConflict(), canLeaveUnsavedEdits() else { return }
         runGitOperation(project, presentError: completion == nil, completion: completion) { await GitService.saveStash(message: message, includeUntracked: includeUntracked, keepIndex: keepIndex, at: project.path) }
     }
 
@@ -761,7 +792,7 @@ final class WorkbenchModel: ObservableObject {
     }
 
     func checkoutManagedTag(_ tag: GitTagDetails, completion: @escaping @MainActor (CommandResult) -> Void) {
-        guard let project = selectedProject, !isGitBusy, canLeaveConflict() else { return }
+        guard let project = selectedProject, !isGitBusy, canLeaveConflict(), canLeaveUnsavedEdits() else { return }
         guard confirmDestructive(title: language == .chinese ? "切换到标签？" : "Check out tag?", message: tag.name + (language == .chinese ? "\n将进入分离 HEAD 状态。如需继续提交，请创建新分支。" : "\nHEAD will be detached. Create a branch before making new commits.")) else { return }
         runGitOperation(project, presentError: false, completion: completion) { await GitService.checkoutTag(tag, at: project.path) }
     }
@@ -1203,12 +1234,22 @@ final class WorkbenchModel: ObservableObject {
         if [.mergeAbort, .rebaseAbort, .cherryPickAbort, .revertAbort].contains(operation) {
             guard confirmDestructive(title: language == .chinese ? "中止当前 Git 操作？" : "Abort the current Git operation?", message: language == .chinese ? "当前冲突处理结果将被放弃，Git 会恢复操作开始前的状态。" : "Conflict resolution work will be discarded and Git will restore the state before this operation.") else { cancelled(); return }
             conflictDocument = nil
+            clearEditorDirtyState()
+            loadedFileGeneration = nil
         }
         if [.rebaseSkip, .cherryPickSkip, .revertSkip].contains(operation) {
             guard confirmDestructive(title: language == .chinese ? "跳过当前提交？" : "Skip the current commit?", message: language == .chinese ? "当前提交的改动及冲突处理结果将被放弃，Git 会继续处理后续提交。" : "Changes and conflict resolutions for the current commit will be discarded. Git will proceed with the remaining commits.") else { cancelled(); return }
             conflictDocument = nil
+            clearEditorDirtyState()
+            loadedFileGeneration = nil
         }
-        if operation == .resetHard && !confirmDestructive(title: language == .chinese ? "执行硬重置？" : "Perform hard reset?", message: language == .chinese ? "未提交的工作区修改将被丢弃。" : "Uncommitted workspace changes will be discarded.") { cancelled(); return }
+        if operation == .resetHard {
+            guard confirmDestructive(title: language == .chinese ? "执行硬重置？" : "Perform hard reset?", message: language == .chinese ? "未提交的工作区修改将被丢弃。" : "Uncommitted workspace changes will be discarded.") else { cancelled(); return }
+            clearEditorDirtyState()
+            loadedFileGeneration = nil
+        } else if ![.tagCreate, .tagDelete, .mergeAbort, .rebaseAbort, .cherryPickAbort, .revertAbort, .rebaseSkip, .cherryPickSkip, .revertSkip].contains(operation) {
+            guard canLeaveUnsavedEdits() else { cancelled(); return }
+        }
         if operation == .tagDelete && !confirmDestructive(title: language == .chinese ? "删除标签？" : "Delete tag?", message: value) { cancelled(); return }
         runGitOperation(project, label: "advanced.\(operation)", presentError: completion == nil, completion: completion) {
             let result: CommandResult
@@ -1693,7 +1734,9 @@ final class WorkbenchModel: ObservableObject {
         guard let project = selectedProject else { return }
         if conflictDocument?.file == change.path, conflictDocument?.projectPath == project.path { return }
         guard canLeaveConflict(), canLeaveUnsavedEdits() else { return }
-        autoSaveTask?.cancel()
+        clearEditorDirtyState()
+        loadedFileGeneration = nil
+        loadedFileRevision = nil
         externalConflictPath = nil
         editorDraft = ""
         PreviewTrace.shared?.cancel()
@@ -1727,7 +1770,12 @@ final class WorkbenchModel: ObservableObject {
     }
 
     func openCommitDiff(_ hash: String, file: String) {
-        guard let project = selectedProject, canLeaveConflict() else { return }
+        guard let project = selectedProject, canLeaveConflict(), canLeaveUnsavedEdits() else { return }
+        clearEditorDirtyState()
+        loadedFileGeneration = nil
+        loadedFileRevision = nil
+        externalConflictPath = nil
+        editorDraft = ""
         previewWasClosed = false
         conflictDocument = nil
         previewTask?.cancel()

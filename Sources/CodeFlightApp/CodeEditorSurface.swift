@@ -219,6 +219,7 @@ struct CodeEditorSurface: NSViewRepresentable {
                 isSyncingFromModel = true
                 textView.string = text
                 isSyncingFromModel = false
+                textView.undoManager?.removeAllActions()
                 let length = (text as NSString).length
                 let clamped = selected.map { rangeVal -> NSValue in
                     let r = rangeVal.rangeValue
@@ -618,6 +619,10 @@ final class EditorTextView: NSTextView {
     }
 
     override func insertNewline(_ sender: Any?) {
+        if hasMarkedText() {
+            super.insertNewline(sender)
+            return
+        }
         if completionPopup.isVisible, let chosen = completionPopup.selectedCandidate {
             acceptCompletion(chosen)
             return
@@ -628,6 +633,10 @@ final class EditorTextView: NSTextView {
     }
 
     override func insertTab(_ sender: Any?) {
+        if hasMarkedText() {
+            super.insertTab(sender)
+            return
+        }
         if completionPopup.isVisible, let chosen = completionPopup.selectedCandidate {
             acceptCompletion(chosen)
             return
@@ -638,6 +647,10 @@ final class EditorTextView: NSTextView {
     }
 
     override func insertBacktab(_ sender: Any?) {
+        if hasMarkedText() {
+            super.insertBacktab(sender)
+            return
+        }
         dismissCompletion()
         if let edit = EditorSmartEditing.smartBacktab(in: string, selection: selectedRange(), indentStyle: indentStyle) {
             applySmartEdit(edit)
@@ -645,6 +658,10 @@ final class EditorTextView: NSTextView {
     }
 
     override func deleteBackward(_ sender: Any?) {
+        if hasMarkedText() {
+            super.deleteBackward(sender)
+            return
+        }
         if let edit = EditorSmartEditing.smartBackspace(in: string, selection: selectedRange(), indentStyle: indentStyle) {
             applySmartEdit(edit)
         } else {
@@ -680,7 +697,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func moveUp(_ sender: Any?) {
-        if completionPopup.isVisible {
+        if !hasMarkedText(), completionPopup.isVisible {
             completionPopup.moveSelection(delta: -1)
             return
         }
@@ -688,7 +705,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func moveDown(_ sender: Any?) {
-        if completionPopup.isVisible {
+        if !hasMarkedText(), completionPopup.isVisible {
             completionPopup.moveSelection(delta: 1)
             return
         }
@@ -696,7 +713,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func cancelOperation(_ sender: Any?) {
-        if completionPopup.isVisible {
+        if !hasMarkedText(), completionPopup.isVisible {
             dismissCompletion()
             return
         }
