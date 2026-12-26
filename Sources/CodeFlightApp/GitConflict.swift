@@ -569,6 +569,9 @@ struct GitConflictEditor: View {
 struct GitConflictListSheet: View {
     @ObservedObject var model: WorkbenchModel
     @Environment(\.dismiss) private var dismiss
+    @State private var continuing = false
+    @State private var continueStatus: String?
+    @State private var continueError: String?
 
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
     private var conflicts: [GitChange] { model.gitChanges.filter(\.isConflicted) }
@@ -646,29 +649,55 @@ struct GitConflictListSheet: View {
                 )
             }
 
+            if let continueError {
+                Text(continueError)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(4)
+                    .textSelection(.enabled)
+            }
+
             Divider()
 
             HStack(spacing: 10) {
                 if let state = model.gitOperationState {
                     Button(text("中止操作…", "Abort…")) {
+                        model.pendingPushAfterConflict = nil
                         dismiss()
                         model.gitAdvanced(state.abortOperation)
                     }
                     .foregroundStyle(.red)
-                    .disabled(model.isGitBusy)
+                    .disabled(model.isGitBusy || continuing)
+                }
+                if continuing {
+                    ProgressView().controlSize(.small)
+                    if let continueStatus {
+                        Text(continueStatus).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
                 if conflicts.isEmpty, let state = model.gitOperationState {
-                    Button(text("完成并继续", "Continue")) {
-                        dismiss()
-                        model.gitAdvanced(state.continueOperation)
+                    let hasPendingPush = model.pendingPushAfterConflict != nil
+                    Button(hasPendingPush ? text("完成并继续推送", "Continue & Push") : text("完成并继续", "Continue")) {
+                        continueAfterResolve(state: state)
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(model.isGitBusy)
+                    .disabled(model.isGitBusy || continuing)
+                } else if conflicts.isEmpty, let pending = model.pendingPushAfterConflict {
+                    Button(text("继续推送", "Continue Push")) {
+                        retryPendingPush(pending)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.isGitBusy || continuing)
                 } else {
-                    Button(text("关闭", "Close")) { dismiss() }
-                        .keyboardShortcut(.cancelAction)
+                    Button(conflicts.isEmpty ? text("完成", "Done") : text("关闭", "Close")) {
+                        if conflicts.isEmpty { model.pendingPushAfterConflict = nil }
+                        dismiss()
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(continuing)
                 }
             }
         }
@@ -739,6 +768,56 @@ struct GitConflictListSheet: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .workbenchRowHover(selected: false)
+    }
+
+    private func continueAfterResolve(state: GitOperationState) {
+        continuing = true
+        continueError = nil
+        continueStatus = text("正在继续\(state.title(model.language))…", "Continuing operation…")
+        model.gitAdvanced(state.continueOperation) { result in
+            if result.status != 0 {
+                continuing = false
+                continueStatus = nil
+                // Multi-commit rebase may hit a conflict on the next commit; keep sheet open so user sees new conflicts!
+                if !model.gitChanges.contains(where: \.isConflicted) {
+                    continueError = result.output
+                }
+                return
+            }
+            if let pending = model.pendingPushAfterConflict, model.gitOperationState == nil {
+                retryPendingPush(pending)
+            } else {
+                continuing = false
+                continueStatus = nil
+                if model.gitOperationState == nil {
+                    dismiss()
+                }
+            }
+        }
+    }
+
+    private func retryPendingPush(_ pending: GitPushRejectedContext) {
+        continuing = true
+        continueError = nil
+        continueStatus = text("正在推送到 \(pending.remote)/\(pending.branch)…", "Pushing to \(pending.remote)/\(pending.branch)…")
+        model.syncGit(
+            .push,
+            remote: pending.remote,
+            branch: pending.branch,
+            setUpstream: pending.setUpstream,
+            strategy: .merge,
+            autoStash: false,
+            credentials: pending.credentials
+        ) { pushResult in
+            continuing = false
+            continueStatus = nil
+            if pushResult.status == 0 {
+                model.pendingPushAfterConflict = nil
+                dismiss()
+            } else {
+                continueError = pushResult.output
+            }
+        }
     }
 
     private func conflictTypeLabel(_ state: String) -> String {

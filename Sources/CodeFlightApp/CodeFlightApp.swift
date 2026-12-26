@@ -175,6 +175,7 @@ final class WorkbenchModel: ObservableObject {
     @Published var conflictDocument: GitConflictDocument?
     @Published var showConflictListSheet = false
     @Published var pushRejectedContext: GitPushRejectedContext?
+    @Published var pendingPushAfterConflict: GitPushRejectedContext?
     @Published var gitOperationState: GitOperationState?
     @Published var gitSyncKind: GitSyncKind?
     @Published private(set) var gitBusyProjects = Set<UUID>()
@@ -587,6 +588,10 @@ final class WorkbenchModel: ObservableObject {
             } else {
                 await refreshGitStatus(project)
             }
+            // Release busy state BEFORE onSuccess/completion so chained operations
+            // (e.g. Push Rejected -> Pull -> auto-retry Push) are not blocked by isGitBusy.
+            gitBusyProjects.remove(project.id)
+            gitBusyTitles.removeValue(forKey: project.id)
             if selectedProjectID == project.id {
                 if result.status == 0 {
                     onSuccess?()
@@ -989,6 +994,9 @@ final class WorkbenchModel: ObservableObject {
         rememberProjectEditor()
         gitFileHistoryPath = nil
         conflictDocument = nil
+        showConflictListSheet = false
+        pushRejectedContext = nil
+        pendingPushAfterConflict = nil
         gitOperationState = nil
         previewWasClosed = false
         if let current = selectedProject {
@@ -1813,12 +1821,23 @@ final class WorkbenchModel: ObservableObject {
     }
 
     private func finishResolving(_ file: String) {
-        guard conflictDocument?.file == file, let project = selectedProject else { return }
-        conflictDocument = nil
-        if let next = gitChanges.first(where: \.isConflicted) { openDiff(next) }
-        else {
-            let path = URL(fileURLWithPath: project.path).appendingPathComponent(file).path
-            if FileManager.default.fileExists(atPath: path) { openFilePath(path) } else { closePreview() }
+        guard let project = selectedProject else { return }
+        let wasViewingThisConflict = conflictDocument?.file == file
+        if wasViewingThisConflict { conflictDocument = nil }
+        guard !showConflictListSheet else { return }
+        if let next = gitChanges.first(where: \.isConflicted) {
+            if wasViewingThisConflict { openDiff(next) }
+        } else {
+            if wasViewingThisConflict {
+                let path = URL(fileURLWithPath: project.path).appendingPathComponent(file).path
+                if FileManager.default.fileExists(atPath: path) { openFilePath(path) } else { closePreview() }
+            }
+            // IDEA-style: once the last conflict is resolved while a Merge/Rebase/Cherry-pick/Revert
+            // is still active (or a rejected push is pending), surface the completion dialog so the
+            // user can one-click Continue (and auto-push if applicable).
+            if gitOperationState != nil || pendingPushAfterConflict != nil {
+                showConflictListSheet = true
+            }
         }
     }
 

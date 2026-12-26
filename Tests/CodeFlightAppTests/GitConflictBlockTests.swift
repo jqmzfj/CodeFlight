@@ -162,4 +162,117 @@ final class GitConflictBlockTests: XCTestCase {
         let retryPush = await GitService.push(remote: "origin", branch: "main", setUpstream: false, at: local.path)
         XCTAssertEqual(retryPush.status, 0, retryPush.output)
     }
+
+    @MainActor
+    func testWorkbenchModelChainedPushRejectedMergeAndConflictContinueFlow() async throws {
+        let workspace = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let root = workspace.appendingPathComponent(".git-idea-flow-test-" + UUID().uuidString)
+        let bare = root.appendingPathComponent("remote.git")
+        let peer = root.appendingPathComponent("peer")
+        let local = root.appendingPathComponent("local")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let r1 = await CommandRunner.run(command: "git init --bare -q -b main \(Shell.quote(bare.path))", cwd: root.path)
+        XCTAssertEqual(r1.status, 0, r1.output)
+        let r2 = await CommandRunner.run(command: "git clone -q \(Shell.quote(bare.path)) \(Shell.quote(peer.path))", cwd: root.path)
+        XCTAssertEqual(r2.status, 0, r2.output)
+        try Data("line1\nline2\n".utf8).write(to: peer.appendingPathComponent("app.swift"))
+        try Data("clean\n".utf8).write(to: peer.appendingPathComponent("other.swift"))
+        let r3 = await CommandRunner.run(command: "git config user.name Peer && git config user.email peer@example.com && git add . && git commit -qm seed && git push -q -u origin main", cwd: peer.path)
+        XCTAssertEqual(r3.status, 0, r3.output)
+
+        let r4 = await CommandRunner.run(command: "git clone -q \(Shell.quote(bare.path)) \(Shell.quote(local.path)) && git -C \(Shell.quote(local.path)) config user.name Local && git -C \(Shell.quote(local.path)) config user.email local@example.com", cwd: root.path)
+        XCTAssertEqual(r4.status, 0, r4.output)
+
+        // Attach WorkbenchModel to local repo
+        let model = WorkbenchModel(restoringSession: false)
+        let project = Project(name: "local", path: local.path)
+        model.projects = [project]
+        model.selectedProjectID = project.id
+        await model.refreshProject(project)
+
+        // --- Journey A: Push Rejected -> Immediate chained Pull (Merge) -> Immediate chained Push (tests no isGitBusy race!) ---
+        try Data("clean\npeer-other\n".utf8).write(to: peer.appendingPathComponent("other.swift"))
+        let r5 = await CommandRunner.run(command: "git commit -qam peer-other && git push -q origin main", cwd: peer.path)
+        XCTAssertEqual(r5.status, 0, r5.output)
+
+        try Data("line1\nline2\nlocal-note\n".utf8).write(to: local.appendingPathComponent("app.swift"))
+        let r6 = await CommandRunner.run(command: "git commit -qam local-note", cwd: local.path)
+        XCTAssertEqual(r6.status, 0, r6.output)
+
+        let chainedResult: CommandResult = await withCheckedContinuation { continuation in
+            model.syncGit(.push, remote: "origin", branch: "main", setUpstream: false, strategy: .merge, autoStash: false) { pushRes in
+                XCTAssertNotEqual(pushRes.status, 0)
+                XCTAssertTrue(GitService.isPushRejectedError(pushRes.output), pushRes.output)
+                // Immediately chain Pull inside completion callback (must NOT fail with "Git is busy")
+                model.syncGit(.pull, remote: "origin", branch: "main", setUpstream: false, strategy: .merge, autoStash: true) { pullRes in
+                    XCTAssertEqual(pullRes.status, 0, "Chained pull failed: \(pullRes.output)")
+                    // Immediately chain Push inside Pull completion callback
+                    model.syncGit(.push, remote: "origin", branch: "main", setUpstream: false, strategy: .merge, autoStash: false) { retryRes in
+                        continuation.resume(returning: retryRes)
+                    }
+                }
+            }
+        }
+        XCTAssertEqual(chainedResult.status, 0, "Chained retry push failed: \(chainedResult.output)")
+
+        // --- Journey B: Conflicting Pull -> Auto-open Conflicts List -> 3-Way Resolve -> Auto-reopen Continue -> Continue & Push ---
+        let r7 = await CommandRunner.run(command: "git pull -q --no-rebase origin main", cwd: peer.path)
+        XCTAssertEqual(r7.status, 0, r7.output)
+        try Data("peer-conflict-line\nline2\nlocal-note\n".utf8).write(to: peer.appendingPathComponent("app.swift"))
+        let r8 = await CommandRunner.run(command: "git commit -qam peer-conflict && git push -q origin main", cwd: peer.path)
+        XCTAssertEqual(r8.status, 0, r8.output)
+
+        try Data("local-conflict-line\nline2\nlocal-note\n".utf8).write(to: local.appendingPathComponent("app.swift"))
+        let r9 = await CommandRunner.run(command: "git commit -qam local-conflict", cwd: local.path)
+        XCTAssertEqual(r9.status, 0, r9.output)
+
+        let conflictPullRes: CommandResult = await withCheckedContinuation { continuation in
+            model.syncGit(.pull, remote: "origin", branch: "main", setUpstream: false, strategy: .merge, autoStash: true) { res in
+                continuation.resume(returning: res)
+            }
+        }
+        XCTAssertNotEqual(conflictPullRes.status, 0)
+        XCTAssertEqual(model.gitOperationState, .merging)
+        XCTAssertTrue(model.gitChanges.contains(where: \.isConflicted))
+        XCTAssertTrue(model.showConflictListSheet, "Pull conflict should auto-open Conflicts List Sheet")
+
+        // User clicks Merge… in Conflicts List -> opens 3-way conflict document
+        model.showConflictListSheet = false
+        let conflictedChange = try XCTUnwrap(model.gitChanges.first(where: \.isConflicted))
+        model.openDiff(conflictedChange)
+        let doc = try XCTUnwrap(model.conflictDocument)
+        await doc.load()
+        let blocks = GitConflictBlocks.parse(doc.result)
+        XCTAssertEqual(blocks.count, 1)
+        doc.result = try XCTUnwrap(GitConflictBlocks.replacing(blocks[0], choice: .oursThenTheirs, in: doc.result, expected: doc.result))
+
+        // User clicks Apply & Resolve
+        model.saveConflictDocument()
+        for _ in 0..<40 where model.isGitBusy || model.conflictDocument != nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertNil(model.conflictDocument)
+        XCTAssertFalse(model.gitChanges.contains(where: \.isConflicted))
+        XCTAssertEqual(model.gitOperationState, .merging)
+        XCTAssertTrue(model.showConflictListSheet, "Resolving last conflict while merging should re-open Conflicts List for one-click Continue")
+
+        // User clicks Continue in Conflicts List -> completes merge commit
+        let continueRes: CommandResult = await withCheckedContinuation { continuation in
+            model.gitAdvanced(.mergeContinue) { res in
+                continuation.resume(returning: res)
+            }
+        }
+        XCTAssertEqual(continueRes.status, 0, continueRes.output)
+        XCTAssertNil(model.gitOperationState)
+
+        // Final push succeeds
+        let finalPush: CommandResult = await withCheckedContinuation { continuation in
+            model.syncGit(.push, remote: "origin", branch: "main", setUpstream: false, strategy: .merge, autoStash: false) { res in
+                continuation.resume(returning: res)
+            }
+        }
+        XCTAssertEqual(finalPush.status, 0, finalPush.output)
+    }
 }

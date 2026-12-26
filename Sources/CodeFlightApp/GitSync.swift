@@ -579,6 +579,7 @@ struct GitPushRejectedSheet: View {
                 busy = false
                 statusText = nil
                 if model.gitChanges.contains(where: \.isConflicted) {
+                    model.pendingPushAfterConflict = context
                     dismiss()
                     Task { @MainActor in
                         try? await Task.sleep(nanoseconds: 180_000_000)
