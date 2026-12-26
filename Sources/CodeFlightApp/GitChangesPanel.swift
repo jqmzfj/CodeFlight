@@ -372,8 +372,10 @@ struct GitChangesPanel: View {
                 .font(.system(size: 11, weight: .medium))
             let conflicts = model.gitChanges.filter(\.isConflicted)
             HStack(spacing: 10) {
-                if let first = conflicts.first {
-                    Button(text("解决 \(conflicts.count) 个冲突", "Resolve \(conflicts.count) conflicts")) { model.openDiff(first) }
+                if !conflicts.isEmpty {
+                    Button(text("解决 \(conflicts.count) 个冲突…", "Resolve \(conflicts.count) conflicts…")) {
+                        model.showConflictListSheet = true
+                    }
                 } else if let state = model.gitOperationState {
                     Button(text("继续", "Continue")) { model.gitAdvanced(state.continueOperation) }
                 }

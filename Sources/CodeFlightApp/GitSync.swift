@@ -8,13 +8,26 @@ enum GitSyncKind: String, Identifiable {
 enum GitPullStrategy: String, CaseIterable, Identifiable {
     case fastForward, merge, rebase
     var id: String { rawValue }
-    var arguments: String {
+    var arguments: String { arguments(autoStash: false) }
+    func arguments(autoStash: Bool) -> String {
         switch self {
-        case .fastForward: return "--ff-only --no-rebase"
-        case .merge: return "--no-rebase --no-edit --ff"
-        case .rebase: return "--rebase --no-autostash --ff"
+        case .fastForward:
+            return autoStash ? "--ff-only --no-rebase --autostash" : "--ff-only --no-rebase"
+        case .merge:
+            return autoStash ? "--no-rebase --no-edit --ff --autostash" : "--no-rebase --no-edit --ff"
+        case .rebase:
+            return autoStash ? "--rebase --autostash --ff" : "--rebase --no-autostash --ff"
         }
     }
+}
+
+struct GitPushRejectedContext: Identifiable {
+    let id = UUID()
+    let remote: String
+    let branch: String
+    let setUpstream: Bool
+    let credentials: GitCredentials
+    let rawOutput: String
 }
 
 struct GitSyncInfo {
@@ -56,11 +69,26 @@ extension GitService {
         return await CommandRunner.run(command: "\(credentials.git) push \(setUpstream ? "--set-upstream " : "")-- \(Shell.quote(remote)) \(Shell.quote("HEAD:refs/heads/" + branch))", cwd: path, environment: credentials.environment)
     }
 
-    static func pull(remote: String, branch: String, strategy: GitPullStrategy, at path: String, credentials: GitCredentials = GitCredentials()) async -> CommandResult {
+    static func pull(remote: String, branch: String, strategy: GitPullStrategy, autoStash: Bool = false, at path: String, credentials: GitCredentials = GitCredentials()) async -> CommandResult {
         guard await validSyncTarget(remote: remote, branch: branch, at: path) else {
             return CommandResult(output: "请选择有效的远程仓库和来源分支。 / Select a valid remote and branch.", status: 1)
         }
-        return await CommandRunner.run(command: "\(credentials.git) -c core.editor=true pull \(strategy.arguments) -- \(Shell.quote(remote)) \(Shell.quote("refs/heads/" + branch))", cwd: path, environment: credentials.environment.merging(["GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true"]) { _, value in value })
+        return await CommandRunner.run(command: "\(credentials.git) -c core.editor=true pull \(strategy.arguments(autoStash: autoStash)) -- \(Shell.quote(remote)) \(Shell.quote("refs/heads/" + branch))", cwd: path, environment: credentials.environment.merging(["GIT_EDITOR": "true", "GIT_SEQUENCE_EDITOR": "true"]) { _, value in value })
+    }
+
+    static func isPushRejectedError(_ output: String) -> Bool {
+        let lower = output.lowercased()
+        let signals = [
+            "non-fast-forward",
+            "fetch first",
+            "updates were rejected because the remote contains work",
+            "updates were rejected because the tip of your current branch is behind",
+            "failed to push some refs"
+        ]
+        guard signals.contains(where: { lower.contains($0) }) else { return false }
+        // Do not treat auth/hook/permission failures as a mergeable remote-ahead rejection.
+        let nonMergeable = ["pre-receive hook declined", "hook declined", "permission denied", "authentication failed", "could not read username", "403"]
+        return !nonMergeable.contains(where: { lower.contains($0) })
     }
 
     static func fetch(remote: String, at path: String, credentials: GitCredentials = GitCredentials()) async -> CommandResult {
@@ -144,7 +172,9 @@ struct GitSyncSheet: View {
     @State private var remote = ""
     @State private var branch = ""
     @State private var setUpstream = true
-    @State private var strategy: GitPullStrategy = .fastForward
+    @AppStorage("git.pull.strategy") private var savedPullStrategy = GitPullStrategy.merge.rawValue
+    @AppStorage("git.pull.autoStash") private var autoStash = true
+    @State private var strategy: GitPullStrategy = .merge
     @State private var info = GitSyncInfo()
     @State private var remotes: [GitRemote] = []
     @State private var loading = true
@@ -209,12 +239,16 @@ struct GitSyncSheet: View {
                     }
                 } else {
                     Picker(text("更新方式", "Update strategy"), selection: $strategy) {
-                        Text(text("仅快进", "Fast-forward only")).tag(GitPullStrategy.fastForward)
                         Text(text("合并", "Merge")).tag(GitPullStrategy.merge)
                         Text(text("变基", "Rebase")).tag(GitPullStrategy.rebase)
+                        Text(text("仅快进", "Fast-forward only")).tag(GitPullStrategy.fastForward)
                     }.pickerStyle(.segmented).disabled(submitting)
-                    Text(strategy == .fastForward ? text("有分叉时停止，由你选择合并或变基。", "Stops on diverged history so you can choose merge or rebase.") : strategy == .merge ? text("保留本地提交，必要时创建合并提交。", "Preserves local commits and creates a merge commit when needed.") : text("将本地提交重放在远程提交之后，提交哈希会改变。", "Replays local commits on the remote history; commit hashes change."))
+                    .onChange(of: strategy) { newValue in savedPullStrategy = newValue.rawValue }
+                    Text(strategy == .fastForward ? text("有分叉时停止，由你选择合并或变基。", "Stops on diverged history so you can choose merge or rebase.") : strategy == .merge ? text("保留本地提交，必要时创建合并提交（IDEA 默认策略）。", "Preserves local commits and creates a merge commit when needed (IDEA default).") : text("将本地提交重放在远程提交之后，提交哈希会改变。", "Replays local commits on the remote history; commit hashes change."))
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Toggle(text("自动暂存本地修改并在拉取后恢复（Smart Stash）", "Auto-stash local changes before pull and restore after"), isOn: $autoStash)
+                        .font(.system(size: 12))
+                        .disabled(submitting)
                 }
                 }
                 GitCredentialsFields(language: model.language, credentials: $credentials).disabled(submitting)
@@ -226,12 +260,37 @@ struct GitSyncSheet: View {
                 Button(text("取消", "Cancel")) { dismiss() }
                 Button(kind == .fetch ? "Fetch" : isPush ? (forcePush ? text("强制推送", "Force push") : text("推送", "Push")) : text("拉取", "Pull")) {
                     guard model.selectedProjectID == projectID else { return }
+                    let targetBranch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let activeCredentials = credentials
                     submitting = true; failure = nil
-                    model.syncGit(kind, remote: remote, branch: branch.trimmingCharacters(in: .whitespacesAndNewlines), setUpstream: setUpstream, strategy: strategy, credentials: credentials, forceSnapshot: forcePush ? forceSnapshot : nil) { result in
+                    model.syncGit(kind, remote: remote, branch: targetBranch, setUpstream: setUpstream, strategy: strategy, autoStash: autoStash, credentials: activeCredentials, forceSnapshot: forcePush ? forceSnapshot : nil) { result in
                         guard isVisible else { return }
                         submitting = false
                         credentials.secret = ""
-                        if result.status == 0 { dismiss() } else { failure = result.output }
+                        if result.status == 0 {
+                            dismiss()
+                        } else if kind == .pull, model.gitChanges.contains(where: \.isConflicted) {
+                            dismiss()
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 180_000_000)
+                                model.showConflictListSheet = true
+                            }
+                        } else if isPush, !forcePush, GitService.isPushRejectedError(result.output) {
+                            let rejected = GitPushRejectedContext(
+                                remote: remote,
+                                branch: targetBranch,
+                                setUpstream: setUpstream,
+                                credentials: activeCredentials,
+                                rawOutput: result.output
+                            )
+                            dismiss()
+                            Task { @MainActor in
+                                try? await Task.sleep(nanoseconds: 180_000_000)
+                                model.pushRejectedContext = rejected
+                            }
+                        } else {
+                            failure = result.output
+                        }
                     }
                 }.buttonStyle(.borderedProminent).disabled(!canSubmit).keyboardShortcut(.defaultAction)
             }
@@ -263,6 +322,9 @@ struct GitSyncSheet: View {
             forceSnapshot = value; forceLoading = false
         }
         .task {
+            if let restored = GitPullStrategy(rawValue: savedPullStrategy) {
+                strategy = restored
+            }
             guard let project = model.selectedProject else { return }
             projectID = project.id
             info = await GitService.syncInfo(at: project.path)
@@ -399,6 +461,152 @@ struct GitSyncSheet: View {
             let files = await GitService.commitFiles(hash, at: project.path)
             guard !Task.isCancelled else { return }
             expandedCommitFiles[hash] = files
+        }
+    }
+}
+
+/// IDEA-style "Push Rejected" dialog: offers one-click Merge or Rebase
+/// followed by an automatic retry of the push, or opens the Conflicts dialog
+/// if the merge/rebase hits conflicts.
+struct GitPushRejectedSheet: View {
+    @ObservedObject var model: WorkbenchModel
+    let context: GitPushRejectedContext
+    @Environment(\.dismiss) private var dismiss
+    @State private var busy = false
+    @State private var statusText: String?
+    @State private var failure: String?
+    @State private var showDetails = false
+
+    private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.triangle.branch")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(.orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(text("推送被拒绝", "Push Rejected"))
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("\(context.remote)/\(context.branch)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            Text(text(
+                "远程分支 \(context.remote)/\(context.branch) 包含本地尚未拉取的提交。请先合并或变基远程更新；若无冲突将自动继续推送，若有冲突将自动弹出冲突解决列表。",
+                "Push to \(context.remote)/\(context.branch) was rejected because the remote contains new commits. Merge or rebase first; if clean, CodeFlight will push automatically, or open the Conflicts dialog."
+            ))
+            .font(.system(size: 12))
+            .foregroundStyle(.primary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            DisclosureGroup(text("查看 Git 原始输出", "Show Git output"), isExpanded: $showDetails) {
+                ScrollView {
+                    Text(context.rawOutput)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(8)
+                }
+                .frame(maxHeight: 110)
+                .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
+                )
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(.secondary)
+
+            if let failure {
+                Text(failure)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(5)
+                    .textSelection(.enabled)
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                if busy {
+                    ProgressView().controlSize(.small)
+                    if let statusText {
+                        Text(statusText).font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Button(text("取消", "Cancel")) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .disabled(busy)
+                Button(text("变基并推送", "Rebase")) {
+                    performUpdateAndPush(strategy: .rebase)
+                }
+                .disabled(busy || model.isGitBusy)
+                Button(text("合并并推送", "Merge")) {
+                    performUpdateAndPush(strategy: .merge)
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+                .disabled(busy || model.isGitBusy)
+            }
+        }
+        .padding(20)
+        .frame(width: 500)
+        .onChange(of: model.selectedProjectID) { _ in dismiss() }
+    }
+
+    private func performUpdateAndPush(strategy: GitPullStrategy) {
+        busy = true
+        failure = nil
+        statusText = strategy == .merge
+            ? text("正在合并远程更新…", "Merging remote changes…")
+            : text("正在变基远程更新…", "Rebasing onto remote changes…")
+        model.syncGit(
+            .pull,
+            remote: context.remote,
+            branch: context.branch,
+            setUpstream: context.setUpstream,
+            strategy: strategy,
+            autoStash: true,
+            credentials: context.credentials
+        ) { pullResult in
+            if pullResult.status != 0 {
+                busy = false
+                statusText = nil
+                if model.gitChanges.contains(where: \.isConflicted) {
+                    dismiss()
+                    Task { @MainActor in
+                        try? await Task.sleep(nanoseconds: 180_000_000)
+                        model.showConflictListSheet = true
+                    }
+                } else {
+                    failure = pullResult.output
+                }
+                return
+            }
+            statusText = text("更新完成，正在重新推送…", "Updated; retrying push…")
+            model.syncGit(
+                .push,
+                remote: context.remote,
+                branch: context.branch,
+                setUpstream: context.setUpstream,
+                strategy: strategy,
+                autoStash: false,
+                credentials: context.credentials
+            ) { pushResult in
+                busy = false
+                statusText = nil
+                if pushResult.status == 0 {
+                    dismiss()
+                } else {
+                    failure = pushResult.output
+                }
+            }
         }
     }
 }

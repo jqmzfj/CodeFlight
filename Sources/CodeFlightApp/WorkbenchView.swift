@@ -133,6 +133,8 @@ struct WorkbenchView: View {
         .sheet(item: $model.gitBlameTarget) { target in GitBlameSheet(model: model, target: target) }
         .sheet(isPresented: $model.showCloneSheet) { GitCloneSheet(model: model) }
         .sheet(item: $model.gitSyncKind) { kind in GitSyncSheet(model: model, kind: kind) }
+        .sheet(isPresented: $model.showConflictListSheet) { GitConflictListSheet(model: model) }
+        .sheet(item: $model.pushRejectedContext) { context in GitPushRejectedSheet(model: model, context: context) }
         .sheet(isPresented: $model.showSettings) { SettingsView(model: model, backdrop: backdrop) }
         .sheet(isPresented: $model.showCommandPalette, onDismiss: { model.completePaletteDismissal() }) { CommandPaletteView(model: model) }
         .sheet(isPresented: $showBranchSheet) { BranchSheet(model: model) }

@@ -97,4 +97,69 @@ final class GitConflictBlockTests: XCTestCase {
         let unrelatedIndex = await CommandRunner.run(command: "git show :other.txt", cwd: root.path)
         XCTAssertEqual(unrelatedIndex.output, "keep")
     }
+
+    func testPushRejectedDetectionDistinguishesRemoteAheadFromAuthAndHooks() {
+        XCTAssertTrue(GitService.isPushRejectedError("! [rejected] main -> main (non-fast-forward)\nerror: failed to push some refs to 'origin'"))
+        XCTAssertTrue(GitService.isPushRejectedError("! [rejected] main -> main (fetch first)\nhint: Updates were rejected because the remote contains work that you do not have locally."))
+        XCTAssertTrue(GitService.isPushRejectedError("Updates were rejected because the tip of your current branch is behind its remote counterpart."))
+        XCTAssertFalse(GitService.isPushRejectedError("remote: error: GH006: Protected branch update failed.\n! [remote rejected] main -> main (pre-receive hook declined)"))
+        XCTAssertFalse(GitService.isPushRejectedError("fatal: Authentication failed for 'https://example.com/repo.git'"))
+        XCTAssertFalse(GitService.isPushRejectedError("Permission denied (publickey)."))
+    }
+
+    func testPullStrategyAutoStashArguments() {
+        XCTAssertTrue(GitPullStrategy.merge.arguments(autoStash: true).contains("--autostash"))
+        XCTAssertFalse(GitPullStrategy.merge.arguments(autoStash: false).contains("--autostash"))
+        XCTAssertTrue(GitPullStrategy.rebase.arguments(autoStash: true).contains("--autostash"))
+        XCTAssertTrue(GitPullStrategy.rebase.arguments(autoStash: false).contains("--no-autostash"))
+        XCTAssertTrue(GitPullStrategy.fastForward.arguments(autoStash: true).contains("--autostash"))
+    }
+
+    func testSmartPullAutoStashPreservesDirtyLocalEditsAndPushRejectedRecovery() async throws {
+        let workspace = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let root = workspace.appendingPathComponent(".git-smart-pull-test-" + UUID().uuidString)
+        let bare = root.appendingPathComponent("remote.git")
+        let peer = root.appendingPathComponent("peer")
+        let local = root.appendingPathComponent("local")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let initBare = await CommandRunner.run(command: "git init --bare -q -b main \(Shell.quote(bare.path))", cwd: root.path)
+        XCTAssertEqual(initBare.status, 0, initBare.output)
+
+        let clonePeer = await CommandRunner.run(command: "git clone -q \(Shell.quote(bare.path)) \(Shell.quote(peer.path))", cwd: root.path)
+        XCTAssertEqual(clonePeer.status, 0, clonePeer.output)
+        try Data("base\n".utf8).write(to: peer.appendingPathComponent("shared.txt"))
+        try Data("local-init\n".utf8).write(to: peer.appendingPathComponent("local.txt"))
+        let seed = await CommandRunner.run(command: "git config user.name Peer && git config user.email peer@example.com && git add . && git commit -qm seed && git push -q -u origin main", cwd: peer.path)
+        XCTAssertEqual(seed.status, 0, seed.output)
+
+        let cloneLocal = await CommandRunner.run(command: "git clone -q \(Shell.quote(bare.path)) \(Shell.quote(local.path)) && git -C \(Shell.quote(local.path)) config user.name Local && git -C \(Shell.quote(local.path)) config user.email local@example.com", cwd: root.path)
+        XCTAssertEqual(cloneLocal.status, 0, cloneLocal.output)
+
+        // Peer pushes a new commit on remote.
+        try Data("base\nfrom-peer\n".utf8).write(to: peer.appendingPathComponent("shared.txt"))
+        let peerPush = await CommandRunner.run(command: "git commit -qam peer-update && git push -q origin main", cwd: peer.path)
+        XCTAssertEqual(peerPush.status, 0, peerPush.output)
+
+        // Local makes a local commit on a separate file, tries to push -> rejected!
+        try Data("local-committed\n".utf8).write(to: local.appendingPathComponent("local.txt"))
+        let localCommit = await CommandRunner.run(command: "git commit -qam local-commit", cwd: local.path)
+        XCTAssertEqual(localCommit.status, 0, localCommit.output)
+
+        let rejected = await GitService.push(remote: "origin", branch: "main", setUpstream: false, at: local.path)
+        XCTAssertNotEqual(rejected.status, 0)
+        XCTAssertTrue(GitService.isPushRejectedError(rejected.output), rejected.output)
+
+        // Local also has uncommitted dirty edit in local.txt; Smart Pull (merge + autoStash) should succeed and keep the dirty edit!
+        try Data("local-committed\nlocal-dirty-wip\n".utf8).write(to: local.appendingPathComponent("local.txt"))
+        let smartPull = await GitService.pull(remote: "origin", branch: "main", strategy: .merge, autoStash: true, at: local.path)
+        XCTAssertEqual(smartPull.status, 0, smartPull.output)
+        XCTAssertEqual(try String(contentsOf: local.appendingPathComponent("shared.txt")), "base\nfrom-peer\n")
+        XCTAssertEqual(try String(contentsOf: local.appendingPathComponent("local.txt")), "local-committed\nlocal-dirty-wip\n")
+
+        // Now retrying push succeeds cleanly.
+        let retryPush = await GitService.push(remote: "origin", branch: "main", setUpstream: false, at: local.path)
+        XCTAssertEqual(retryPush.status, 0, retryPush.output)
+    }
 }

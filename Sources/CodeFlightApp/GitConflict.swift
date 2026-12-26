@@ -202,86 +202,205 @@ struct GitConflictEditor: View {
     }
     private var currentBlock: GitConflictBlock? { parsedResult == document.result ? displayedBlock : nil }
     private var resultHasMarkers: Bool { parsedResult != document.result || parsedHasMarkers }
+    private var remainingConflictCount: Int { model.gitChanges.filter(\.isConflicted).count }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Label(text("解决冲突", "Resolve conflict"), systemImage: "arrow.triangle.merge").font(.system(size: 12, weight: .semibold))
-                if document.isDirty { Text(text("未保存", "Unsaved")).font(.system(size: 10)).foregroundStyle(.orange) }
-                Spacer()
-                Button(text("重新读取", "Reload")) { model.reloadConflictDocument() }.disabled(model.isGitBusy)
-                Button(text("文件已在外部处理，标记解决", "Mark externally resolved")) { model.markConflictResolved(change) }.disabled(model.isGitBusy)
-            }.buttonStyle(.borderless).font(.system(size: 11)).padding(10)
-            if model.gitOperationState == .rebasing {
-                Text(text("变基时，当前版本是变基目标；传入版本是正在重放的提交。", "During rebase, ours is the target history; theirs is the commit being replayed."))
-                    .font(.system(size: 11)).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.bottom, 8)
+            // IDEA-style 3-way merge top toolbar
+            HStack(spacing: 8) {
+                Label(text("三栏合并", "3-Way Merge"), systemImage: "arrow.triangle.merge")
+                    .font(.system(size: 12, weight: .semibold))
+                Text(URL(fileURLWithPath: document.file).lastPathComponent)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if document.isDirty {
+                    Text(text("未保存", "Unsaved"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.12), in: Capsule())
+                }
+                if remainingConflictCount > 0 {
+                    Button {
+                        model.showConflictListSheet = true
+                    } label: {
+                        Label(text("冲突列表 (\(remainingConflictCount))", "Conflicts (\(remainingConflictCount))"), systemImage: "list.bullet")
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.accentColor)
+                }
+                Spacer(minLength: 8)
+                Menu {
+                    if let snapshot = document.snapshot, snapshot.editable {
+                        if snapshot.base != nil {
+                            Button(showBase ? text("左侧显示本地版本", "Show Local (Yours) on left") : text("左侧查看共同祖先（Base）", "Show Base on left")) {
+                                showBase.toggle()
+                            }
+                        }
+                        Button(text("全部采用本地版本（Yours）", "Accept all Local (Yours)")) {
+                            applyFullVersion(snapshot.ours)
+                        }
+                        Button(text("全部采用远程版本（Theirs）", "Accept all Remote (Theirs)")) {
+                            applyFullVersion(snapshot.theirs)
+                        }
+                        Divider()
+                    }
+                    Button(text("重新读取冲突", "Reload conflict")) { model.reloadConflictDocument() }
+                    Button(text("文件已在外部处理，标记解决", "Mark externally resolved")) { model.markConflictResolved(change) }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .font(.system(size: 13))
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .disabled(model.isGitBusy)
+                .help(text("更多冲突操作", "More conflict actions"))
+
+                if let snapshot = document.snapshot, snapshot.editable {
+                    Button(text("应用并标记解决", "Apply & Resolve")) { model.saveConflictDocument() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(model.isGitBusy || (!document.deleteResult && resultHasMarkers))
+                }
             }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(WorkbenchChrome.raised)
+
+            if model.gitOperationState == .rebasing {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.orange)
+                    Text(text("变基提示：左侧（Ours）是目标分支，右侧（Theirs）是正在重放的本地提交。", "Rebase note: Left (Ours) is the target branch; Right (Theirs) is the commit being replayed."))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color.orange.opacity(0.06))
+            }
+
             Divider()
-            if document.loading { ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity) }
-            else if let snapshot = document.snapshot {
+
+            if document.loading {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if let snapshot = document.snapshot {
                 if snapshot.editable {
-                    HStack(spacing: 10) {
+                    // Conflict block navigation & quick accept bar
+                    HStack(spacing: 8) {
                         if !blocks.isEmpty {
-                            Button { blockIndex = max(0, blockIndex - 1) } label: { Image(systemName: "chevron.up") }
-                                .disabled(blockIndex == 0).help(text("上一个冲突", "Previous conflict"))
-                            Text(text("冲突", "Conflict") + " \(blockIndex + 1) / \(blocks.count)").monospacedDigit()
-                            Button { blockIndex = min(blocks.count - 1, blockIndex + 1) } label: { Image(systemName: "chevron.down") }
-                                .disabled(blockIndex + 1 >= blocks.count).help(text("下一个冲突", "Next conflict"))
-                            Button(showBlocks ? text("查看整份版本", "Show full versions") : text("只看当前冲突块", "Show conflict block")) { showBlocks.toggle(); showBase = false }
+                            HStack(spacing: 2) {
+                                Button { blockIndex = max(0, blockIndex - 1) } label: { Image(systemName: "chevron.up") }
+                                    .disabled(blockIndex == 0)
+                                    .help(text("上一个冲突块", "Previous conflict"))
+                                Text(text("冲突 \(blockIndex + 1) / \(blocks.count)", "Conflict \(blockIndex + 1) / \(blocks.count)"))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .monospacedDigit()
+                                    .padding(.horizontal, 4)
+                                Button { blockIndex = min(blocks.count - 1, blockIndex + 1) } label: { Image(systemName: "chevron.down") }
+                                    .disabled(blockIndex + 1 >= blocks.count)
+                                    .help(text("下一个冲突块", "Next conflict"))
+                            }
+
+                            Divider().frame(height: 12)
+
+                            Button {
+                                choose(.ours)
+                            } label: {
+                                Label(text("采纳本地", "Accept Local"), systemImage: "chevron.right.2")
+                            }
+                            .help(text("将当前冲突块的本地版本写入中间结果（>>）", "Apply Local (Yours) for current block"))
+
+                            Button {
+                                choose(.theirs)
+                            } label: {
+                                Label(text("采纳远程", "Accept Remote"), systemImage: "chevron.left.2")
+                            }
+                            .help(text("将当前冲突块的远程版本写入中间结果（<<）", "Apply Remote (Theirs) for current block"))
+
+                            Menu(text("采纳两侧", "Accept Both")) {
+                                Button(text("先本地，再远程", "Local then Remote")) { choose(.oursThenTheirs) }
+                                Button(text("先远程，再本地", "Remote then Local")) { choose(.theirsThenOurs) }
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
                         } else if !resultHasMarkers, !document.deleteResult {
-                            Label(text("冲突标记已清除，请检查结果后保存", "Markers cleared; review the result and save"), systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                            Label(text("所有冲突标记已清除，请检查中间结果后点击「应用并标记解决」", "All conflict markers cleared; review Result and click Apply & Resolve"), systemImage: "checkmark.circle.fill")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.green)
                         }
-                        if blocks.isEmpty {
-                            Button(showBlocks ? text("整份版本操作", "Full version actions") : text("返回结果检查", "Review result")) { showBlocks.toggle(); showBase = false }
-                        }
+
                         Spacer()
-                        if displayedBlock != nil {
-                            Menu(text("采用两侧", "Accept both")) {
-                                Button(text("先当前，再传入", "Ours then theirs")) { choose(.oursThenTheirs) }
-                                Button(text("先传入，再当前", "Theirs then ours")) { choose(.theirsThenOurs) }
-                            }.menuStyle(.borderlessButton).fixedSize()
-                        }
+
                         if let lastChoice, document.result == lastChoice.after {
-                            Button(text("撤销上次选择", "Undo last choice")) { document.result = lastChoice.before; self.lastChoice = nil }
+                            Button {
+                                document.result = lastChoice.before
+                                self.lastChoice = nil
+                            } label: {
+                                Label(text("撤销上次采纳", "Undo last"), systemImage: "arrow.uturn.backward")
+                            }
                         }
-                    }.buttonStyle(.borderless).font(.system(size: 11)).padding(.horizontal, 10).padding(.vertical, 8).disabled(model.isGitBusy || parsedResult != document.result)
+
+                        Picker("", selection: $showBlocks) {
+                            Text(text("按冲突块", "By block")).tag(true)
+                            Text(text("整份文件", "Full file")).tag(false)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .frame(width: 136)
+                        .onChange(of: showBlocks) { _ in showBase = false }
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 11))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(WorkbenchChrome.panel)
+                    .disabled(model.isGitBusy || parsedResult != document.result)
+
                     Divider()
-                    WorkbenchSplit("conflict.result", axis: .horizontal, initial: 220, minimum: 110, otherMinimum: 120, resizesSecond: true) {
-                    WorkbenchSplit("conflict.sources", initial: 400, minimum: 200, otherMinimum: 200) {
-                        sourcePane(title: text("当前版本（Ours）", "Ours"), content: displayedBlock?.ours ?? snapshot.ours, base: displayedBlock != nil ? displayedBlock?.base : snapshot.base, isOurs: true)
+
+                    // IDEA 3-Column Side-by-Side Merge View: Local (Left) | Result (Center) | Remote (Right)
+                    WorkbenchSplit("conflict.threeway.left", axis: .vertical, initial: 280, minimum: 170, otherMinimum: 420) {
+                        sidePane(
+                            title: showBase && snapshot.base != nil ? text("共同祖先（Base）", "Base") : text("本地版本（Yours）", "Local (Yours)"),
+                            accent: .accentColor,
+                            content: displayedBlock != nil ? (showBase && displayedBlock?.base != nil ? displayedBlock?.base : displayedBlock?.ours) : (showBase && snapshot.base != nil ? snapshot.base : snapshot.ours),
+                            hasBase: (displayedBlock?.base ?? snapshot.base) != nil,
+                            isLeft: true
+                        )
                     } second: {
-                        sourcePane(title: text("传入版本（Theirs）", "Theirs"), content: displayedBlock?.theirs ?? snapshot.theirs, base: nil, isOurs: false)
-                    }.frame(maxHeight: .infinity)
-                    } second: {
-                    VStack(spacing: 0) {
-                    HStack {
-                        Text(text("合并结果", "Merge result")).font(.system(size: 11, weight: .semibold))
-                        if document.deleteResult { Text(text("将删除此文件", "File will be deleted")).font(.system(size: 11)).foregroundStyle(.orange) }
-                        else if resultHasMarkers { Text(parsedResult != document.result ? text("正在检查结果…", "Checking result…") : text("仍有冲突标记", "Conflict markers remain")).font(.system(size: 10)).foregroundStyle(.orange) }
-                        Spacer()
-                        Button(text("保存并标记解决", "Save and resolve")) { model.saveConflictDocument() }
-                            .buttonStyle(.borderedProminent).controlSize(.small)
-                            .disabled(model.isGitBusy || (!document.deleteResult && resultHasMarkers))
-                    }.padding(10)
-                    if document.deleteResult {
-                        VStack(spacing: 8) { Image(systemName: "trash").foregroundStyle(.secondary); Text(text("选择了删除结果", "Deletion selected")).font(.caption); Button(text("恢复磁盘内容", "Restore disk content")) { document.deleteResult = false; document.result = snapshot.working } }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        TextEditor(text: $document.result).font(.system(size: 12, design: .monospaced)).scrollContentBackground(.hidden).padding(8).disabled(model.isGitBusy)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        WorkbenchSplit("conflict.threeway.right", axis: .vertical, initial: 280, minimum: 170, otherMinimum: 220, resizesSecond: true) {
+                            centerResultPane(snapshot: snapshot)
+                        } second: {
+                            sidePane(
+                                title: text("远程版本（Theirs）", "Remote (Theirs)"),
+                                accent: .purple,
+                                content: displayedBlock != nil ? displayedBlock?.theirs : snapshot.theirs,
+                                hasBase: false,
+                                isLeft: false
+                            )
+                        }
                     }
-                    }
-                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     VStack(alignment: .leading, spacing: 16) {
                         Text(snapshot.reason).font(.system(size: 12)).foregroundStyle(.secondary)
                         HStack {
-                            Button(text("采用当前版本并解决", "Accept ours and resolve")) { model.resolveConflict(change, using: .ours) }
-                            Button(text("采用传入版本并解决", "Accept theirs and resolve")) { model.resolveConflict(change, using: .theirs) }
+                            Button(text("采用本地版本并解决", "Accept Local (Yours) and resolve")) { model.resolveConflict(change, using: .ours) }
+                            Button(text("采用远程版本并解决", "Accept Remote (Theirs) and resolve")) { model.resolveConflict(change, using: .theirs) }
                         }.disabled(model.isGitBusy)
                     }.padding(20).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
-        }.background(Color(nsColor: .textBackgroundColor)).task { await document.load() }
+        }
+        .background(WorkbenchChrome.editor)
+        .task { await document.load() }
         .task(id: document.result) {
             let source = document.result
             do { try await Task.sleep(nanoseconds: 120_000_000) } catch { return }
@@ -301,29 +420,337 @@ struct GitConflictEditor: View {
         showBase = false
     }
 
-    private func sourcePane(title: String, content: String?, base: String?, isOurs: Bool) -> some View {
-        let showingBase = isOurs && showBase && base != nil
-        let displayedContent = showingBase ? base : content
-        return VStack(spacing: 0) {
-            HStack {
-                Text(showingBase ? text("共同祖先（Base）", "Base") : title).font(.system(size: 11, weight: .medium))
+    private func applyFullVersion(_ content: String?) {
+        guard !model.isGitBusy else { return }
+        document.deleteResult = content == nil
+        if let content {
+            lastChoice = (document.result, content)
+            document.result = content
+        }
+    }
+
+    private func centerResultPane(snapshot: GitConflictSnapshot) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.text.fill")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Text(text("合并结果（可编辑）", "Merge Result (Editable)"))
+                    .font(.system(size: 11, weight: .semibold))
                 Spacer()
-                if isOurs, base != nil { Button(showBase ? text("显示当前版本", "Show ours") : text("查看祖先", "Show base")) { showBase.toggle() } }
-                Button(displayedBlock != nil ? text("采用此块", "Accept block") : displayedContent == nil ? text("采用删除", "Accept deletion") : text("采用整份版本", "Accept full version")) {
-                    if currentBlock != nil { choose(isOurs ? .ours : .theirs) }
-                    else {
-                        document.deleteResult = displayedContent == nil
-                        if let displayedContent { lastChoice = (document.result, displayedContent); document.result = displayedContent }
-                    }
-                }.disabled(model.isGitBusy || parsedResult != document.result || (displayedBlock != nil && showingBase) || (showBlocks && displayedBlock == nil))
-            }.buttonStyle(.borderless).font(.system(size: 10)).padding(8)
-            Divider()
-            if let displayedContent, !displayedContent.isEmpty {
-                CodePreview(file: document.file, content: displayedContent, search: "", appLanguage: model.language)
-            } else {
-                Text(displayedContent == nil ? text("此版本中没有该文件", "File absent in this version") : text("此块为空", "This side is empty"))
-                    .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).padding(10)
+                if document.deleteResult {
+                    Text(text("将删除此文件", "Will delete file"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.orange)
+                } else if resultHasMarkers {
+                    Text(parsedResult != document.result
+                         ? text("检查中…", "Checking…")
+                         : text("仍有 \(max(1, blocks.count)) 处冲突", "\(max(1, blocks.count)) conflicts left"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.orange)
+                } else {
+                    Text(text("已就绪", "Ready"))
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.green)
+                }
             }
-        }.frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(WorkbenchChrome.raised)
+
+            Divider()
+
+            if document.deleteResult {
+                VStack(spacing: 10) {
+                    Image(systemName: "trash").font(.title3).foregroundStyle(.secondary)
+                    Text(text("已选择删除此文件", "File marked for deletion")).font(.caption).foregroundStyle(.secondary)
+                    Button(text("恢复原始内容", "Restore original")) {
+                        document.deleteResult = false
+                        document.result = snapshot.working
+                    }
+                    .controlSize(.small)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                TextEditor(text: $document.result)
+                    .font(.system(size: 12, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .disabled(model.isGitBusy)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(WorkbenchChrome.editor)
+            }
+        }
+        .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func sidePane(title: String, accent: Color, content: String?, hasBase: Bool, isLeft: Bool) -> some View {
+        let showingBase = isLeft && showBase && hasBase
+        let acceptDisabled = model.isGitBusy || parsedResult != document.result || (displayedBlock != nil && showingBase) || (showBlocks && displayedBlock == nil)
+        return VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                if !isLeft {
+                    Button {
+                        if currentBlock != nil { choose(.theirs) }
+                        else { applyFullVersion(content) }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Image(systemName: "chevron.left.2").font(.system(size: 9.5, weight: .semibold))
+                            Text(displayedBlock != nil ? text("采纳", "Accept") : content == nil ? text("删除", "Delete") : text("全采纳", "All"))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(accent.opacity(acceptDisabled ? 0.04 : 0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .foregroundStyle(acceptDisabled ? Color.secondary : accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(acceptDisabled)
+                    .help(text("采纳远程版本到中间合并结果（<<）", "Accept Remote into Result (<<)"))
+                }
+
+                Circle()
+                    .fill(showingBase ? Color.secondary : accent)
+                    .frame(width: 6, height: 6)
+                Text(title)
+                    .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if isLeft, hasBase {
+                    Button(showBase ? text("本地", "Local") : "Base") { showBase.toggle() }
+                        .buttonStyle(.borderless)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+
+                if isLeft {
+                    Button {
+                        if currentBlock != nil { choose(.ours) }
+                        else { applyFullVersion(content) }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(displayedBlock != nil ? text("采纳", "Accept") : content == nil ? text("删除", "Delete") : text("全采纳", "All"))
+                            Image(systemName: "chevron.right.2").font(.system(size: 9.5, weight: .semibold))
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(accent.opacity(acceptDisabled ? 0.04 : 0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                        .foregroundStyle(acceptDisabled ? Color.secondary : accent)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(acceptDisabled)
+                    .help(text("采纳本地版本到中间合并结果（>>）", "Accept Local into Result (>>)"))
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(accent.opacity(0.05))
+
+            Divider()
+
+            if let content, !content.isEmpty {
+                CodePreview(file: document.file, content: content, search: "", appLanguage: model.language)
+            } else {
+                Text(content == nil ? text("此版本中不存在该文件", "File absent in this version") : text("此冲突块为空", "This block is empty"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(10)
+            }
+        }
+        .frame(minWidth: 170, maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// IDEA-style "Conflicts" dialog: automatically opens when Pull / Merge / Rebase /
+/// Cherry-pick / Revert / Stash encounters conflicts, allowing per-file
+/// Accept Yours / Accept Theirs / Merge… or Continue / Abort once resolved.
+struct GitConflictListSheet: View {
+    @ObservedObject var model: WorkbenchModel
+    @Environment(\.dismiss) private var dismiss
+
+    private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
+    private var conflicts: [GitChange] { model.gitChanges.filter(\.isConflicted) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Image(systemName: conflicts.isEmpty ? "checkmark.circle.fill" : "arrow.triangle.merge")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(conflicts.isEmpty ? .green : .orange)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(text("文件冲突", "Conflicts"))
+                        .font(.system(size: 15, weight: .semibold))
+                    Text(subtitle)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if let state = model.gitOperationState {
+                    Text(state.title(model.language))
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.12), in: Capsule())
+                }
+            }
+
+            if model.gitOperationState == .rebasing, !conflicts.isEmpty {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle").foregroundStyle(.orange)
+                    Text(text("当前处于变基过程：本地（Ours）指目标分支，远程（Theirs）指正在重放的提交。", "Rebasing: Ours is the target branch; Theirs is the commit being replayed."))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.06), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+
+            if conflicts.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "checkmark.seal.fill")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.green)
+                    Text(text("所有冲突文件均已解决", "All conflicted files have been resolved"))
+                        .font(.system(size: 13, weight: .medium))
+                    if let state = model.gitOperationState {
+                        Text(text("点击下方「继续」即可完成\(state.title(model.language))。", "Click Continue below to finish the operation."))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 160)
+                .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
+                )
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(conflicts) { change in
+                            conflictRow(change)
+                        }
+                    }
+                    .padding(6)
+                }
+                .frame(minHeight: 180, maxHeight: 320)
+                .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
+                )
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                if let state = model.gitOperationState {
+                    Button(text("中止操作…", "Abort…")) {
+                        dismiss()
+                        model.gitAdvanced(state.abortOperation)
+                    }
+                    .foregroundStyle(.red)
+                    .disabled(model.isGitBusy)
+                }
+                Spacer()
+                if conflicts.isEmpty, let state = model.gitOperationState {
+                    Button(text("完成并继续", "Continue")) {
+                        dismiss()
+                        model.gitAdvanced(state.continueOperation)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.isGitBusy)
+                } else {
+                    Button(text("关闭", "Close")) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                }
+            }
+        }
+        .padding(20)
+        .frame(minWidth: 620, idealWidth: 680, maxWidth: .infinity, minHeight: 320, idealHeight: 420)
+        .resizableSheet(minimumWidth: 600, minimumHeight: 300, language: model.language)
+        .onChange(of: model.selectedProjectID) { _ in dismiss() }
+    }
+
+    private var subtitle: String {
+        if conflicts.isEmpty {
+            return text("已无待处理的冲突文件。", "No remaining conflicted files.")
+        }
+        return text("共 \(conflicts.count) 个文件存在冲突。可直接采用本地/远程版本，或点击「合并…」进入三栏合并器。", "\(conflicts.count) conflicted files. Accept Yours/Theirs directly, or click Merge… for 3-way merge.")
+    }
+
+    private func conflictRow(_ change: GitChange) -> some View {
+        let url = URL(fileURLWithPath: change.path)
+        let name = url.lastPathComponent
+        let dir = url.deletingLastPathComponent().path
+        return HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 11.5))
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(name)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                    Text(conflictTypeLabel(change.state))
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.1), in: Capsule())
+                }
+                if dir != "." && !dir.isEmpty {
+                    Text(dir)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 8)
+            HStack(spacing: 6) {
+                Button(text("采用本地", "Accept Yours")) {
+                    model.resolveConflict(change, using: .ours)
+                }
+                .controlSize(.small)
+                .disabled(model.isGitBusy)
+
+                Button(text("采用远程", "Accept Theirs")) {
+                    model.resolveConflict(change, using: .theirs)
+                }
+                .controlSize(.small)
+                .disabled(model.isGitBusy)
+
+                Button(text("合并…", "Merge…")) {
+                    dismiss()
+                    model.openDiff(change)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(model.isGitBusy)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .workbenchRowHover(selected: false)
+    }
+
+    private func conflictTypeLabel(_ state: String) -> String {
+        switch state {
+        case "UU": return text("双方修改", "Both modified")
+        case "AA": return text("双方新增", "Both added")
+        case "DD": return text("双方删除", "Both deleted")
+        case "DU": return text("本地删除", "Deleted by us")
+        case "UD": return text("远程删除", "Deleted by them")
+        case "AU": return text("本地新增", "Added by us")
+        case "UA": return text("远程新增", "Added by them")
+        default: return state
+        }
     }
 }

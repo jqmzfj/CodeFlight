@@ -173,6 +173,8 @@ final class WorkbenchModel: ObservableObject {
     @Published var gitFileHistoryRequest = UUID()
     @Published var gitBlameTarget: GitBlameTarget?
     @Published var conflictDocument: GitConflictDocument?
+    @Published var showConflictListSheet = false
+    @Published var pushRejectedContext: GitPushRejectedContext?
     @Published var gitOperationState: GitOperationState?
     @Published var gitSyncKind: GitSyncKind?
     @Published private(set) var gitBusyProjects = Set<UUID>()
@@ -549,7 +551,7 @@ final class WorkbenchModel: ObservableObject {
         runGitOperation(project, label: "action.\(action)") { await GitService.perform(action, at: project.path) }
     }
 
-    func syncGit(_ kind: GitSyncKind, remote: String, branch: String, setUpstream: Bool, strategy: GitPullStrategy, credentials: GitCredentials = GitCredentials(), forceSnapshot: GitForcePushSnapshot? = nil, completion: @escaping @MainActor (CommandResult) -> Void) {
+    func syncGit(_ kind: GitSyncKind, remote: String, branch: String, setUpstream: Bool, strategy: GitPullStrategy, autoStash: Bool = false, credentials: GitCredentials = GitCredentials(), forceSnapshot: GitForcePushSnapshot? = nil, completion: @escaping @MainActor (CommandResult) -> Void) {
         guard let project = selectedProject, !isGitBusy else { completion(CommandResult(output: "Git 正忙，请稍后重试。 / Git is busy. Try again shortly.", status: 1)); return }
         if let forceSnapshot, kind != .push || forceSnapshot.destination.remote != remote || forceSnapshot.destination.branch != branch {
             completion(CommandResult(output: "推送目标已改变，请重新打开推送窗口。 / Push target changed. Reopen the push dialog.", status: 1)); return
@@ -558,7 +560,7 @@ final class WorkbenchModel: ObservableObject {
             if kind == .push, let forceSnapshot { return await GitService.forcePush(forceSnapshot, setUpstream: setUpstream, at: project.path, credentials: credentials) }
             if kind == .push { return await GitService.push(remote: remote, branch: branch, setUpstream: setUpstream, at: project.path, credentials: credentials) }
             if kind == .fetch { return await GitService.fetch(remote: remote, at: project.path, credentials: credentials) }
-            return await GitService.pull(remote: remote, branch: branch, strategy: strategy, at: project.path, credentials: credentials)
+            return await GitService.pull(remote: remote, branch: branch, strategy: strategy, autoStash: autoStash, at: project.path, credentials: credentials)
         }
     }
 
@@ -566,6 +568,7 @@ final class WorkbenchModel: ObservableObject {
 
     private func runGitOperation(_ project: Project, label: String = #function, refreshAll: Bool = true, onSuccess: (@MainActor () -> Void)? = nil, presentError: Bool = true, completion: (@MainActor (CommandResult) -> Void)? = nil, operation: @escaping @MainActor () async -> CommandResult) {
         guard !gitBusyProjects.contains(project.id) else { return }
+        let hadConflictsBefore = selectedProjectID == project.id && gitChanges.contains(where: \.isConflicted)
         let operationTitle = GitConsoleTitle.title(label, language: language)
         gitBusyProjects.insert(project.id)
         gitBusyTitles[project.id] = operationTitle
@@ -588,6 +591,10 @@ final class WorkbenchModel: ObservableObject {
                 if result.status == 0 {
                     onSuccess?()
                     showGitCompletionFeedback(label: label, operationTitle: operationTitle)
+                } else if !hadConflictsBefore, gitChanges.contains(where: \.isConflicted), gitSyncKind == nil, pushRejectedContext == nil {
+                    // IDEA-style: automatically surface the Conflicts dialog when an operation introduces merge/rebase/cherry-pick/stash conflicts.
+                    errorMessage = nil
+                    showConflictListSheet = true
                 }
             }
             completion?(result)
