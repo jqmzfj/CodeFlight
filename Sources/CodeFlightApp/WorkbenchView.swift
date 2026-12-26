@@ -258,6 +258,10 @@ struct WorkbenchView: View {
         ToolbarItemGroup(placement: .navigation) {
             Button { sidebarVisible.toggle() } label: { Image(systemName: "sidebar.left") }
                 .accessibilityLabel(Copy.t("显示或隐藏导航栏", "Toggle navigator", language: model.language)).help(Copy.t("显示或隐藏导航栏", "Toggle navigator", language: model.language))
+            Rectangle()
+                .fill(WorkbenchChrome.quietSeparator)
+                .frame(width: 1, height: 14)
+                .padding(.horizontal, 4)
             RunToolbar(model: model)
         }
         ToolbarItem(placement: .principal) {

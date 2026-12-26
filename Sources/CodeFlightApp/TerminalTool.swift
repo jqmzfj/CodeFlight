@@ -155,8 +155,32 @@ private struct TerminalSurface: NSViewRepresentable {
         // Apply the palette on every update. SwiftTerm may create its backing
         // layer after the first appearance pass; guarding the whole update can
         // leave a fresh light terminal with a white-on-white prompt.
-        view.nativeForegroundColor = colorScheme == .dark ? NSColor(white: 0.88, alpha: 1) : NSColor(white: 0.12, alpha: 1)
-        view.nativeBackgroundColor = colorScheme == .dark ? NSColor(white: 0.12, alpha: 1) : NSColor(white: 0.99, alpha: 1)
+        let isDark = colorScheme == .dark
+        view.nativeForegroundColor = isDark ? NSColor(srgbRed: 0.85, green: 0.87, blue: 0.90, alpha: 1) : NSColor(srgbRed: 0.12, green: 0.13, blue: 0.15, alpha: 1)
+        view.nativeBackgroundColor = WorkbenchChrome.editorColor
+        view.installColors(Self.ansiPalette(dark: isDark))
+    }
+
+    /// Harmonized 16-color ANSI palette tuned for both Xcode Light & Dark surfaces.
+    private static func ansiPalette(dark: Bool) -> [SwiftTerm.Color] {
+        func rgb(_ r: UInt16, _ g: UInt16, _ b: UInt16) -> SwiftTerm.Color {
+            SwiftTerm.Color(red: r * 257, green: g * 257, blue: b * 257)
+        }
+        if dark {
+            return [
+                rgb(36, 38, 43),   rgb(244, 102, 102), rgb(96, 206, 128),  rgb(238, 190, 84),
+                rgb(96, 166, 250), rgb(198, 134, 240), rgb(86, 204, 224),  rgb(214, 218, 226),
+                rgb(112, 118, 130),rgb(255, 126, 126), rgb(124, 224, 152), rgb(248, 210, 114),
+                rgb(130, 188, 255),rgb(218, 162, 252), rgb(122, 224, 240), rgb(244, 246, 250)
+            ]
+        } else {
+            return [
+                rgb(38, 40, 46),   rgb(196, 36, 40),   rgb(18, 128, 60),   rgb(174, 108, 0),
+                rgb(16, 98, 204),  rgb(142, 48, 178),  rgb(0, 124, 158),   rgb(104, 110, 122),
+                rgb(132, 138, 150),rgb(218, 52, 56),   rgb(24, 152, 72),   rgb(196, 128, 0),
+                rgb(36, 118, 224), rgb(164, 68, 198),  rgb(0, 146, 182),   rgb(28, 30, 34)
+            ]
+        }
     }
 }
 

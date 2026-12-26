@@ -89,39 +89,54 @@ struct RunToolbar: View {
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
     var body: some View {
         let task = model.selectedRunTask
-        Button { model.runSelectedConfiguration() } label: {
-            Label(task == nil ? text("运行", "Run") : text("重新运行", "Rerun"), systemImage: task == nil ? "play.fill" : "arrow.clockwise")
-        }.buttonStyle(.borderless).labelStyle(.iconOnly).controlSize(.regular)
+        HStack(spacing: 6) {
+            Button { model.runSelectedConfiguration() } label: {
+                Image(systemName: task == nil ? "play.fill" : "arrow.clockwise")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(task == nil ? Color.primary : Color.accentColor)
+            }
+            .buttonStyle(WorkbenchIconButtonStyle(size: 26, cornerRadius: 6))
+            .accessibilityLabel(task == nil ? text("运行", "Run") : text("重新运行", "Rerun"))
             .disabled(model.selectedProjectID == nil || task?.isStopping == true || task.map { model.restartingTaskIDs.contains($0.id) } == true)
             .help(text("运行当前配置 ⌘R", "Run current configuration ⌘R"))
-        if active.count > 1 {
-            Menu {
-                ForEach(active, id: \.1.id) { project, task in
-                    Button(text("停止 ", "Stop ") + project.name + " · " + task.displayName) { model.stopTask(task.id, projectID: project.id) }
-                        .disabled(task.isStopping && !model.restartingTaskIDs.contains(task.id))
+
+            if active.count > 1 {
+                Menu {
+                    ForEach(active, id: \.1.id) { project, task in
+                        Button(text("停止 ", "Stop ") + project.name + " · " + task.displayName) { model.stopTask(task.id, projectID: project.id) }
+                            .disabled(task.isStopping && !model.restartingTaskIDs.contains(task.id))
+                    }
+                    Divider()
+                    Button(text("停止全部进程", "Stop all processes")) {
+                        for (project, task) in active { model.stopTask(task.id, projectID: project.id) }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "stop.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.red)
+                        Text("\(active.count)")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(.red)
+                    }
+                    .padding(.horizontal, 6)
+                    .frame(height: 24)
+                    .background(Color.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
-                Divider()
-                Button(text("停止全部进程", "Stop all processes")) {
-                    for (project, task) in active { model.stopTask(task.id, projectID: project.id) }
+                .menuStyle(.borderlessButton).fixedSize().help(text("选择要停止的进程", "Choose a process to stop"))
+            } else {
+                Button {
+                    if let (project, task) = active.first { model.stopTask(task.id, projectID: project.id) }
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(active.isEmpty ? Color.secondary.opacity(0.55) : .red)
                 }
-            } label: {
-                Label("\(active.count)", systemImage: "stop.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.red)
-                    .padding(.trailing, 6)
+                .buttonStyle(WorkbenchIconButtonStyle(size: 26, cornerRadius: 6))
+                .disabled(active.isEmpty || (active.first.map { $0.1.isStopping && !model.restartingTaskIDs.contains($0.1.id) } ?? false))
+                .help(active.first.map { text("停止 ", "Stop ") + $0.0.name + " · " + $0.1.displayName } ?? text("没有运行中的进程", "No running processes"))
             }
-            .menuStyle(.borderlessButton).fixedSize().help(text("选择要停止的进程", "Choose a process to stop"))
-        } else {
-            Button {
-                if let (project, task) = active.first { model.stopTask(task.id, projectID: project.id) }
-            } label: {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(active.isEmpty ? Color.secondary : .red)
-                    .padding(.trailing, 6)
-            }
-            .buttonStyle(.borderless).controlSize(.regular).disabled(active.isEmpty || (active.first.map { $0.1.isStopping && !model.restartingTaskIDs.contains($0.1.id) } ?? false))
-            .help(active.first.map { text("停止 ", "Stop ") + $0.0.name + " · " + $0.1.displayName } ?? text("没有运行中的进程", "No running processes"))
         }
     }
 }
