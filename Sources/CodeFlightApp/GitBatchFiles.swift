@@ -37,11 +37,12 @@ extension GitService {
             let index = await CommandRunner.run(command: "git --literal-pathspecs ls-files --stage -z -- \(arguments)", cwd: root, outputLimit: 4 * 1024 * 1024)
             guard index.status == 0, !index.truncated, !index.output.components(separatedBy: "\0").contains(where: { $0.hasPrefix("160000 ") }) else { return failure("所选项含子模块或无法读取索引，请单独处理。 / Selection contains a submodule or the index cannot be read. Handle it separately.") }
             if !tracked.isEmpty {
+                await GitService.backupDiffBeforeDiscard(paths: tracked, at: root)
                 let result = await CommandRunner.run(command: "git --literal-pathspecs restore --worktree -- \(tracked.map(Shell.quote).joined(separator: " "))", cwd: root)
                 guard result.status == 0 else { return result }
             }
             if !untracked.isEmpty {
-                let result = await CommandRunner.run(command: "git --literal-pathspecs clean -f -- \(untracked.map(Shell.quote).joined(separator: " "))", cwd: root)
+                let result = await GitService.trashUntrackedFiles(untracked, at: root)
                 if result.status != 0 { return CommandResult(output: "部分已跟踪文件可能已回滚，请刷新检查。 / Some tracked files may have been restored. Refresh to inspect.\n" + result.output, status: result.status) }
                 return result
             }

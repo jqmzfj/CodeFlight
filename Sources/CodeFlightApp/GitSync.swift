@@ -91,6 +91,28 @@ extension GitService {
         return !nonMergeable.contains(where: { lower.contains($0) })
     }
 
+    static func isAuthenticationError(_ output: String) -> Bool {
+        let lower = output.lowercased()
+        let signals = [
+            "authentication failed",
+            "could not read username",
+            "could not read password",
+            "terminal prompts disabled",
+            "permission denied (publickey",
+            "http basic: access denied",
+            "invalid username or token",
+            "401",
+            "403"
+        ]
+        return signals.contains(where: { lower.contains($0) })
+    }
+
+    static func isProtectedBranch(_ branch: String) -> Bool {
+        let normalized = branch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ["main", "master", "prod", "production"].contains(normalized) { return true }
+        return normalized.hasPrefix("release/") || normalized.hasPrefix("hotfix/") || normalized.hasPrefix("prod/")
+    }
+
     static func fetch(remote: String, at path: String, credentials: GitCredentials = GitCredentials()) async -> CommandResult {
         guard await remotes(at: path).contains(where: { $0.name == remote }) else { return CommandResult(output: "请选择有效的远程仓库。 / Select a valid remote.", status: 1) }
         return await CommandRunner.run(command: "\(credentials.git) fetch --prune -- \(Shell.quote(remote))", cwd: path, environment: credentials.environment)
@@ -230,6 +252,10 @@ struct GitSyncSheet: View {
                         if forceLoading { ProgressView().controlSize(.small) }
                         else if let forceSnapshot {
                             Text(text("推送地址：", "Push URL: ") + forceSnapshot.destination.displayPushURL).font(.caption).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled)
+                            if GitService.isProtectedBranch(branch) {
+                                Text(text("高危警告：\(remote)/\(branch) 属于受保护的主干/发布分支，强制推送将改写线上仓库历史！", "Danger: \(remote)/\(branch) is a protected main/release branch. Force pushing rewrites remote history!"))
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+                            }
                             Text(text("将用本地 \(forceSnapshot.sourceHash.prefix(8)) 改写 \(remote)/\(branch) 的历史，预期远程提交为 \(forceSnapshot.destination.hash.prefix(8))。这会影响其他协作者；远程有更新时会拒绝推送。", "Rewrites \(remote)/\(branch) with local \(forceSnapshot.sourceHash.prefix(8)), expecting remote \(forceSnapshot.destination.hash.prefix(8)). This affects collaborators. Refused if the remote changed."))
                                 .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                         } else {
@@ -261,6 +287,20 @@ struct GitSyncSheet: View {
                 Button(kind == .fetch ? "Fetch" : isPush ? (forcePush ? text("强制推送", "Force push") : text("推送", "Push")) : text("拉取", "Pull")) {
                     guard model.selectedProjectID == projectID else { return }
                     let targetBranch = branch.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if isPush && forcePush {
+                        let alert = NSAlert()
+                        alert.alertStyle = .critical
+                        alert.messageText = GitService.isProtectedBranch(targetBranch)
+                            ? text("高危确认：强制推送到受保护分支 \(remote)/\(targetBranch)？", "Danger: Force push to protected branch \(remote)/\(targetBranch)?")
+                            : text("确认强制推送到 \(remote)/\(targetBranch)？", "Confirm force push to \(remote)/\(targetBranch)?")
+                        alert.informativeText = text(
+                            "强制推送将使用 --force-with-lease 改写线上分支历史，可能影响其他协作者。确定继续吗？",
+                            "Force push (--force-with-lease) will rewrite remote branch history and may affect collaborators. Continue?"
+                        )
+                        alert.addButton(withTitle: text("取消", "Cancel"))
+                        alert.addButton(withTitle: text("确认强制推送", "Force Push"))
+                        guard alert.runModal() == .alertSecondButtonReturn else { return }
+                    }
                     let activeCredentials = credentials
                     submitting = true; failure = nil
                     model.syncGit(kind, remote: remote, branch: targetBranch, setUpstream: setUpstream, strategy: strategy, autoStash: autoStash, credentials: activeCredentials, forceSnapshot: forcePush ? forceSnapshot : nil) { result in

@@ -1,6 +1,12 @@
 import SwiftUI
 import AppKit
 
+struct EditorUndoableReplace: Equatable, Sendable {
+    let id = UUID()
+    let file: String
+    let newText: String
+}
+
 /// Lightweight native macOS code editor backed by AppKit NSTextView.
 /// Provides IDEA-style edit-in-place with visible-only line number gutter,
 /// non-undo-polluting syntax highlighting, search highlighting/navigation,
@@ -13,6 +19,7 @@ struct CodeEditorSurface: NSViewRepresentable {
     let search: String
     var navigation: FileSearchNavigation? = nil
     var goToLine: EditorLineTarget? = nil
+    var undoableReplace: EditorUndoableReplace? = nil
     var isEditable: Bool = true
     let onTextChange: (String) -> Void
     let onSave: () -> Void
@@ -88,6 +95,7 @@ struct CodeEditorSurface: NSViewRepresentable {
             search: search,
             navigation: navigation,
             goToLine: goToLine,
+            undoableReplace: undoableReplace,
             isEditable: isEditable,
             colorScheme: colorScheme
         )
@@ -114,6 +122,7 @@ struct CodeEditorSurface: NSViewRepresentable {
         private var currentColorScheme: ColorScheme?
         private var lastNavigationID: UUID?
         private var lastLineTargetID: UUID?
+        private var lastReplaceID: UUID?
         private var highlightTask: Task<Void, Never>?
         private var scrollHighlightTask: Task<Void, Never>?
         private var boundsObserver: NSObjectProtocol?
@@ -184,7 +193,7 @@ struct CodeEditorSurface: NSViewRepresentable {
             notifyCursorPosition(for: textView)
         }
 
-        func sync(file: String, text: String, fontSize: CGFloat, language: String, search: String, navigation: FileSearchNavigation?, goToLine: EditorLineTarget?, isEditable: Bool, colorScheme: ColorScheme) {
+        func sync(file: String, text: String, fontSize: CGFloat, language: String, search: String, navigation: FileSearchNavigation?, goToLine: EditorLineTarget?, undoableReplace: EditorUndoableReplace?, isEditable: Bool, colorScheme: ColorScheme) {
             guard let textView else { return }
             textView.onSave = parent.onSave
             textView.isEditable = isEditable
@@ -250,6 +259,16 @@ struct CodeEditorSurface: NSViewRepresentable {
             if let goToLine, goToLine.file == file, goToLine.id != lastLineTargetID {
                 lastLineTargetID = goToLine.id
                 scrollToLine(goToLine.line, column: goToLine.column, in: textView)
+            }
+            if let req = undoableReplace, req.file == file, req.id != lastReplaceID, isEditable {
+                lastReplaceID = req.id
+                if textView.string != req.newText {
+                    let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+                    if textView.shouldChangeText(in: fullRange, replacementString: req.newText) {
+                        textView.replaceCharacters(in: fullRange, with: req.newText)
+                        textView.didChangeText()
+                    }
+                }
             }
         }
 

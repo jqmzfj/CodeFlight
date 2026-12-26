@@ -36,6 +36,7 @@ struct WorkbenchView: View {
     @State private var editorReplaceText = ""
     @State private var editorReplaceCaseSensitive = false
     @State private var editorReplaceStatus: String?
+    @State private var pendingUndoableReplace: EditorUndoableReplace?
     @State private var editorNavigation: FileSearchNavigation?
     enum RichPreviewMode: String { case source, split, preview }
     @State private var markdownViewMode: RichPreviewMode = .split
@@ -815,6 +816,7 @@ struct WorkbenchView: View {
                     search: editorSearch,
                     navigation: editorNavigation?.file == model.selectedFile ? editorNavigation : nil,
                     goToLine: model.pendingLineTarget?.file == currentFilePath ? model.pendingLineTarget : nil,
+                    undoableReplace: pendingUndoableReplace?.file == currentFilePath ? pendingUndoableReplace : nil,
                     onTextChange: { _ in },
                     onSave: { _ = model.flushAutoSave() },
                     onCursorChange: { line, column in
@@ -1100,8 +1102,8 @@ struct WorkbenchView: View {
             caseSensitive: editorReplaceCaseSensitive
         )
         if res.replaced {
-            model.updateEditorDraft(res.updated, forFile: file)
-            editorReplaceStatus = Copy.t("已替换 1 处", "Replaced 1 match", language: model.language)
+            pendingUndoableReplace = EditorUndoableReplace(file: file, newText: res.updated)
+            editorReplaceStatus = Copy.t("已替换 1 处（⌘Z 可撤销）", "Replaced 1 (⌘Z to undo)", language: model.language)
         } else {
             editorReplaceStatus = Copy.t("未找到匹配项", "No match found", language: model.language)
         }
@@ -1117,8 +1119,8 @@ struct WorkbenchView: View {
             caseSensitive: editorReplaceCaseSensitive
         )
         if res.count > 0 {
-            model.updateEditorDraft(res.updated, forFile: file)
-            editorReplaceStatus = Copy.t("已替换 \(res.count) 处", "Replaced \(res.count) matches", language: model.language)
+            pendingUndoableReplace = EditorUndoableReplace(file: file, newText: res.updated)
+            editorReplaceStatus = Copy.t("已替换 \(res.count) 处（⌘Z 可撤销）", "Replaced \(res.count) (⌘Z to undo)", language: model.language)
         } else {
             editorReplaceStatus = Copy.t("未找到匹配项", "No match found", language: model.language)
         }

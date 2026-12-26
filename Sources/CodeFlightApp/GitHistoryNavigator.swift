@@ -661,7 +661,9 @@ struct GitHistoryNavigator: View {
                 if current {
                     Button(text("提取 (Fetch)", "Fetch")) { model.gitAction(.fetch) }
                         .disabled(model.isGitBusy)
-                    Button(text("更新 / 拉取 (Pull)…", "Update / Pull…")) { model.gitAction(.pull) }
+                    Button(text("更新 / 拉取 (Pull)", "Update / Pull")) { model.gitAction(.pull) }
+                        .disabled(model.isGitBusy || model.gitOperationState != nil)
+                    Button(text("拉取指定分支…", "Pull from Branch…")) { model.gitSyncKind = .pull }
                         .disabled(model.isGitBusy || model.gitOperationState != nil)
                     Button(text("推送 (Push)…", "Push…")) { model.gitAction(.push) }
                         .disabled(model.isGitBusy || model.gitOperationState != nil)

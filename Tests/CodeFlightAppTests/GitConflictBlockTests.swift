@@ -275,4 +275,93 @@ final class GitConflictBlockTests: XCTestCase {
         }
         XCTAssertEqual(finalPush.status, 0, finalPush.output)
     }
+
+    func testProtectedBranchAndAuthErrorDetection() {
+        XCTAssertTrue(GitService.isProtectedBranch("main"))
+        XCTAssertTrue(GitService.isProtectedBranch("master"))
+        XCTAssertTrue(GitService.isProtectedBranch("release/2.0"))
+        XCTAssertTrue(GitService.isProtectedBranch("hotfix/urgent"))
+        XCTAssertFalse(GitService.isProtectedBranch("feature/login"))
+        XCTAssertFalse(GitService.isProtectedBranch("dev-wzh"))
+
+        XCTAssertTrue(GitService.isAuthenticationError("fatal: Authentication failed for 'https://gitee.com/demo.git'"))
+        XCTAssertTrue(GitService.isAuthenticationError("Permission denied (publickey)."))
+        XCTAssertFalse(GitService.isAuthenticationError("! [rejected] main -> main (non-fast-forward)"))
+    }
+
+    func testDiscardTrackedFileSavesSafetyBackupPatchInsideGitDir() async throws {
+        let workspace = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let root = workspace.appendingPathComponent(".git-rollback-backup-test-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let file = root.appendingPathComponent("important.swift")
+        try Data("let v = 1\n".utf8).write(to: file)
+        let setup = await CommandRunner.run(command: "git init -q -b main && git config user.name Test && git config user.email test@example.com && git add . && git commit -qm init", cwd: root.path)
+        XCTAssertEqual(setup.status, 0, setup.output)
+
+        // Modify tracked file and discard it
+        try Data("let v = 999 // precious local work\n".utf8).write(to: file)
+        let discard = await GitService.fileAction(.discard, path: "important.swift", at: root.path)
+        XCTAssertEqual(discard.status, 0, discard.output)
+        XCTAssertEqual(try String(contentsOf: file), "let v = 1\n")
+
+        // Verify a safety backup patch was created inside .git/codeflight-rollback-backup/
+        let backupDir = root.appendingPathComponent(".git/codeflight-rollback-backup")
+        let patches = try FileManager.default.contentsOfDirectory(at: backupDir, includingPropertiesForKeys: nil)
+        XCTAssertFalse(patches.isEmpty, "Expected rollback safety backup patch")
+        let patchContent = try String(contentsOf: patches[0])
+        XCTAssertTrue(patchContent.contains("precious local work"), patchContent)
+    }
+
+    @MainActor
+    func testDirectUpdateProjectPullsWithoutDialogWhenUpstreamExistsAndFallsBackWhenMissing() async throws {
+        let workspace = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let root = workspace.appendingPathComponent(".git-direct-pull-test-" + UUID().uuidString)
+        let bare = root.appendingPathComponent("remote.git")
+        let peer = root.appendingPathComponent("peer")
+        let local = root.appendingPathComponent("local")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let r1 = await CommandRunner.run(command: "git init --bare -q -b main \(Shell.quote(bare.path))", cwd: root.path)
+        XCTAssertEqual(r1.status, 0, r1.output)
+        let r2 = await CommandRunner.run(command: "git clone -q \(Shell.quote(bare.path)) \(Shell.quote(peer.path))", cwd: root.path)
+        XCTAssertEqual(r2.status, 0, r2.output)
+        try Data("v1\n".utf8).write(to: peer.appendingPathComponent("note.txt"))
+        let r3 = await CommandRunner.run(command: "git config user.name Peer && git config user.email peer@example.com && git add . && git commit -qm seed && git push -q -u origin main", cwd: peer.path)
+        XCTAssertEqual(r3.status, 0, r3.output)
+        let r4 = await CommandRunner.run(command: "git clone -q \(Shell.quote(bare.path)) \(Shell.quote(local.path)) && git -C \(Shell.quote(local.path)) config user.name Local && git -C \(Shell.quote(local.path)) config user.email local@example.com", cwd: root.path)
+        XCTAssertEqual(r4.status, 0, r4.output)
+
+        // Peer pushes v2
+        try Data("v2\n".utf8).write(to: peer.appendingPathComponent("note.txt"))
+        let r5 = await CommandRunner.run(command: "git commit -qam v2 && git push -q origin main", cwd: peer.path)
+        XCTAssertEqual(r5.status, 0, r5.output)
+
+        let model = WorkbenchModel(restoringSession: false)
+        let project = Project(name: "local", path: local.path)
+        model.projects = [project]
+        model.selectedProjectID = project.id
+        await model.refreshProject(project)
+
+        // Case 1: Upstream exists -> direct pull without opening GitSyncSheet!
+        model.gitAction(.pull)
+        for _ in 0..<80 {
+            try await Task.sleep(nanoseconds: 50_000_000)
+            if !model.isGitBusy, (try? String(contentsOf: local.appendingPathComponent("note.txt"))) == "v2\n" { break }
+        }
+        XCTAssertNil(model.gitSyncKind, "Direct pull should NOT pop up GitSyncSheet when upstream is configured")
+        XCTAssertEqual(try String(contentsOf: local.appendingPathComponent("note.txt")), "v2\n")
+
+        // Case 2: Branch without upstream -> falls back to opening GitSyncSheet(.pull)
+        let r6 = await CommandRunner.run(command: "git checkout -q -b local-only", cwd: local.path)
+        XCTAssertEqual(r6.status, 0, r6.output)
+        await model.refreshProject(project)
+        model.gitAction(.pull)
+        for _ in 0..<40 where model.gitSyncKind == nil {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertEqual(model.gitSyncKind, .pull, "Branch without upstream should open GitSyncSheet(.pull)")
+    }
 }

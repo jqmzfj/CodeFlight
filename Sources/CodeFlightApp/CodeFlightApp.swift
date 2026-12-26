@@ -551,9 +551,46 @@ final class WorkbenchModel: ObservableObject {
             guard canLeaveUnsavedEdits() else { return }
         }
         if action == .push { gitSyncKind = .push; return }
-        if action == .pull { gitSyncKind = .pull; return }
+        if action == .pull { updateProjectDirectly(); return }
         guard let project = selectedProject else { return }
         runGitOperation(project, label: "action.\(action)") { await GitService.perform(action, at: project.path) }
+    }
+
+    /// IDEA-style `Update Project` (`⌘T` / toolbar `↙`): runs directly in the background
+    /// using the remembered strategy (default: Merge + Smart Stash) without popping up a dialog.
+    /// Falls back to `GitSyncSheet(.pull)` only when no upstream is configured, HEAD is detached,
+    /// or credentials are required.
+    func updateProjectDirectly() {
+        guard let project = selectedProject, !isGitBusy, isGitRepository else { return }
+        guard canLeaveConflict(), canLeaveUnsavedEdits() else { return }
+        conflictDocument = nil
+        let defaults = UserDefaults.standard
+        let strategy = GitPullStrategy(rawValue: defaults.string(forKey: "git.pull.strategy") ?? "") ?? .merge
+        let autoStash = defaults.object(forKey: "git.pull.autoStash") as? Bool ?? true
+        Task { @MainActor in
+            let info = await GitService.syncInfo(at: project.path)
+            guard selectedProjectID == project.id, !isGitBusy else { return }
+            guard !info.branch.isEmpty, !info.remote.isEmpty, !info.remoteBranch.isEmpty else {
+                gitSyncKind = .pull
+                return
+            }
+            runGitOperation(project, label: "sync.pull", presentError: true, completion: { result in
+                if result.status != 0,
+                   !self.gitChanges.contains(where: \.isConflicted),
+                   GitService.isAuthenticationError(result.output) {
+                    self.errorMessage = nil
+                    self.gitSyncKind = .pull
+                }
+            }) {
+                await GitService.pull(
+                    remote: info.remote,
+                    branch: info.remoteBranch,
+                    strategy: strategy,
+                    autoStash: autoStash,
+                    at: project.path
+                )
+            }
+        }
     }
 
     func syncGit(_ kind: GitSyncKind, remote: String, branch: String, setUpstream: Bool, strategy: GitPullStrategy, autoStash: Bool = false, credentials: GitCredentials = GitCredentials(), forceSnapshot: GitForcePushSnapshot? = nil, completion: @escaping @MainActor (CommandResult) -> Void) {
@@ -2514,9 +2551,65 @@ enum GitService {
             let command = hasHead ? "git --literal-pathspecs restore --staged -- \(paths)" : "git --literal-pathspecs rm -f --cached -- \(paths)"
             return await CommandRunner.run(command: command, cwd: projectPath)
         case .discard:
-            let command = isUntracked ? "git --literal-pathspecs clean -f -- \(Shell.quote(path))" : "git --literal-pathspecs restore --worktree -- \(Shell.quote(path))"
-            return await CommandRunner.run(command: command, cwd: projectPath)
+            if isUntracked {
+                return await trashUntrackedFiles([path], at: projectPath)
+            }
+            await backupDiffBeforeDiscard(paths: [path], at: projectPath)
+            return await CommandRunner.run(command: "git --literal-pathspecs restore --worktree -- \(Shell.quote(path))", cwd: projectPath)
         }
+    }
+
+    /// Saves a lightweight safety backup patch inside `.git/codeflight-rollback-backup/`
+    /// before discarding tracked worktree edits, keeping the 20 most recent patches.
+    static func backupDiffBeforeDiscard(paths: [String], at projectPath: String) async {
+        guard !paths.isEmpty else { return }
+        let gitDirResult = await CommandRunner.run(command: "git rev-parse --absolute-git-dir", cwd: projectPath)
+        guard gitDirResult.status == 0 else { return }
+        let gitDir = gitDirResult.output.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !gitDir.isEmpty else { return }
+        let quoted = paths.map(Shell.quote).joined(separator: " ")
+        let diff = await CommandRunner.run(command: "git --literal-pathspecs --no-pager diff --binary -- \(quoted)", cwd: projectPath, outputLimit: 8 * 1024 * 1024)
+        guard diff.status == 0, !diff.truncated, !diff.output.isEmpty else { return }
+        let backupDir = URL(fileURLWithPath: gitDir).appendingPathComponent("codeflight-rollback-backup", isDirectory: true)
+        let timestamp = Int(Date().timeIntervalSince1970 * 1000)
+        let fileURL = backupDir.appendingPathComponent("rollback-\(timestamp).patch")
+        await Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            try? fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
+            try? Data(diff.output.utf8).write(to: fileURL, options: .atomic)
+            if let existing = try? fm.contentsOfDirectory(at: backupDir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles]),
+               existing.count > 20 {
+                let sorted = existing.sorted { a, b in
+                    let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                    return da > db
+                }
+                for old in sorted.dropFirst(20) { try? fm.removeItem(at: old) }
+            }
+        }.value
+    }
+
+    /// Moves untracked files to macOS Trash when rolling back so accidental discards
+    /// remain 100% recoverable; falls back to `git clean -f` only if Trash is unavailable.
+    static func trashUntrackedFiles(_ paths: [String], at projectPath: String) async -> CommandResult {
+        guard !paths.isEmpty else { return CommandResult(output: "", status: 0) }
+        let rootURL = URL(fileURLWithPath: projectPath).standardizedFileURL
+        var fallbackClean: [String] = []
+        for rel in paths {
+            let target = rootURL.appendingPathComponent(rel).standardizedFileURL
+            guard target.path.hasPrefix(rootURL.path + "/") else { continue }
+            guard FileManager.default.fileExists(atPath: target.path) else { continue }
+            do {
+                try FileManager.default.trashItem(at: target, resultingItemURL: nil)
+            } catch {
+                fallbackClean.append(rel)
+            }
+        }
+        if fallbackClean.isEmpty {
+            return CommandResult(output: "已将未跟踪文件移入废纸篓（可随时恢复）。 / Moved untracked files to Trash (recoverable).", status: 0)
+        }
+        let quoted = fallbackClean.map(Shell.quote).joined(separator: " ")
+        return await CommandRunner.run(command: "git --literal-pathspecs clean -f -- \(quoted)", cwd: projectPath)
     }
     static func stashAction(_ action: GitStashAction, stash: GitStash, restoreIndex: Bool = false, at path: String) async -> CommandResult {
         let current = await stashes(at: path)
@@ -3388,8 +3481,10 @@ struct WorkbenchCommands: Commands {
         CommandMenu("Git") {
             Button(Copy.t("提交更改", "Commit Changes", language: model.language)) { model.gitNavigatorFocusRequest = UUID() }
                 .disabled(model.selectedProjectID == nil)
-            Button(Copy.t("更新项目 (Pull)…", "Update Project (Pull)…", language: model.language)) { model.gitAction(.pull) }
+            Button(Copy.t("更新项目 (Pull)", "Update Project (Pull)", language: model.language)) { model.gitAction(.pull) }
                 .keyboardShortcut("t", modifiers: .command)
+                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy)
+            Button(Copy.t("拉取指定分支 (Pull)…", "Pull from Branch…", language: model.language)) { model.gitSyncKind = .pull }
                 .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy)
             Button(Copy.t("推送 (Push)…", "Push…", language: model.language)) { model.gitAction(.push) }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
