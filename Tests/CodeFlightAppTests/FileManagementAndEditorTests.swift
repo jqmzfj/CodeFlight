@@ -607,5 +607,20 @@ final class FileManagementAndEditorTests: XCTestCase {
         let decoded = FilePreviewReader.decodeText(gbData)
         XCTAssertEqual(decoded.encoding, .gb18030)
         XCTAssertEqual(decoded.text, "select '中文原样'")
+
+        // Executable script (+x, 0755) MUST preserve POSIX permissions after atomic write
+        let scriptFile = try FileManagementService.createFile(named: "deploy.sh", inDirectory: dirB, initialContent: "#!/bin/sh\necho v1\n")
+        try FileManager.default.setAttributes([.posixPermissions: NSNumber(value: 0o755)], ofItemAtPath: scriptFile.path)
+        try FileManagementService.writeText("#!/bin/sh\necho v2\n", to: scriptFile.path)
+        let perms = (try FileManager.default.attributesOfItem(atPath: scriptFile.path)[.posixPermissions] as? NSNumber)?.intValue
+        XCTAssertEqual(perms, 0o755)
+
+        // Writing through a symlink MUST update the target and keep the symlink intact
+        let linkURL = dirB.appendingPathComponent("deploy-link.sh")
+        try FileManager.default.createSymbolicLink(at: linkURL, withDestinationURL: scriptFile)
+        try FileManagementService.writeText("#!/bin/sh\necho v3\n", to: linkURL.path)
+        let linkAttrs = try FileManager.default.attributesOfItem(atPath: linkURL.path)
+        XCTAssertEqual(linkAttrs[.type] as? FileAttributeType, .typeSymbolicLink)
+        XCTAssertEqual(try String(contentsOf: scriptFile, encoding: .utf8), "#!/bin/sh\necho v3\n")
     }
 }

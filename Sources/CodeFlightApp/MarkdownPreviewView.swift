@@ -176,8 +176,10 @@ struct MarkdownPreviewView: View {
     let fontSize: CGFloat
     let language: AppLanguage
 
+    @State private var blocks: [MarkdownBlockParser.Block] = []
+    @State private var initialized = false
+
     var body: some View {
-        let blocks = MarkdownBlockParser.parse(markdown)
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 if blocks.isEmpty {
@@ -197,6 +199,21 @@ struct MarkdownPreviewView: View {
         }
         .background(WorkbenchChrome.editor)
         .textSelection(.enabled)
+        .task(id: markdown) {
+            if !initialized {
+                blocks = MarkdownBlockParser.parse(markdown)
+                initialized = true
+                return
+            }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            guard !Task.isCancelled else { return }
+            let source = markdown
+            let parsed = await Task.detached(priority: .userInitiated) {
+                MarkdownBlockParser.parse(source)
+            }.value
+            guard !Task.isCancelled else { return }
+            blocks = parsed
+        }
     }
 
     @ViewBuilder

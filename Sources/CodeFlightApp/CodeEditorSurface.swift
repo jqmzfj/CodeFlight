@@ -110,6 +110,7 @@ struct CodeEditorSurface: NSViewRepresentable {
         private var currentColorScheme: ColorScheme?
         private var lastNavigationID: UUID?
         private var highlightTask: Task<Void, Never>?
+        private var scrollHighlightTask: Task<Void, Never>?
         private var boundsObserver: NSObjectProtocol?
         private var frameObserver: NSObjectProtocol?
 
@@ -123,10 +124,20 @@ struct CodeEditorSurface: NSViewRepresentable {
                 forName: NSView.boundsDidChangeNotification,
                 object: scrollView.contentView,
                 queue: .main
-            ) { [weak gutter, weak textView] _ in
+            ) { [weak self, weak gutter, weak textView] _ in
                 Task { @MainActor in
                     gutter?.needsDisplay = true
                     textView?.dismissCompletion()
+                    guard let self, let tv = textView, (tv.string as NSString).length > 40_000 else { return }
+                    self.scrollHighlightTask?.cancel()
+                    let lang = self.currentLanguage
+                    let q = self.currentSearch
+                    let size = self.currentFontSize
+                    self.scrollHighlightTask = Task { @MainActor [weak self, weak tv] in
+                        try? await Task.sleep(nanoseconds: 45_000_000)
+                        guard !Task.isCancelled, let self, let tv else { return }
+                        self.applyHighlighting(to: tv, language: lang, search: q, fontSize: size)
+                    }
                 }
             }
             frameObserver = NotificationCenter.default.addObserver(
@@ -140,6 +151,7 @@ struct CodeEditorSurface: NSViewRepresentable {
 
         func detach() {
             highlightTask?.cancel()
+            scrollHighlightTask?.cancel()
             textView?.dismissCompletion()
             if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
             if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
@@ -313,20 +325,40 @@ struct CodeEditorSurface: NSViewRepresentable {
             let syntaxIndex = CodeSyntaxIndex.prepare(fullString, language: language)
             let trimmedSearch = search.trimmingCharacters(in: .whitespacesAndNewlines)
 
+            // For large editable files (> 40 KB), only highlight the visible viewport
+            // plus generous overscan so typing and scrolling remain 120fps smooth.
+            let targetRange: NSRange
+            if fullLength > 40_000,
+               let scrollView,
+               let layoutManager = textView.layoutManager,
+               let textContainer = textView.textContainer {
+                let visible = scrollView.contentView.bounds
+                let padded = visible.insetBy(dx: 0, dy: -max(600, visible.height))
+                let glyphRange = layoutManager.glyphRange(forBoundingRect: padded, in: textContainer)
+                let charRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+                let clampedStart = max(0, min(charRange.location, fullLength))
+                let clampedEnd = max(clampedStart, min(NSMaxRange(charRange), fullLength))
+                targetRange = clampedEnd > clampedStart
+                    ? nsString.lineRange(for: NSRange(location: clampedStart, length: clampedEnd - clampedStart))
+                    : NSRange(location: 0, length: min(fullLength, 40_000))
+            } else {
+                targetRange = NSRange(location: 0, length: fullLength)
+            }
+
             textView.undoManager?.disableUndoRegistration()
             defer { textView.undoManager?.enableUndoRegistration() }
 
             storage.beginEditing()
-            let fullRange = NSRange(location: 0, length: fullLength)
             storage.addAttributes([
                 .font: font,
                 .foregroundColor: NSColor.labelColor,
                 .paragraphStyle: paragraph
-            ], range: fullRange)
-            storage.removeAttribute(.backgroundColor, range: fullRange)
+            ], range: targetRange)
+            storage.removeAttribute(.backgroundColor, range: targetRange)
 
-            var cursor = 0
-            while cursor < fullLength {
+            var cursor = targetRange.location
+            let endLimit = NSMaxRange(targetRange)
+            while cursor < endLimit {
                 let lineRange = nsString.lineRange(for: NSRange(location: cursor, length: 0))
                 let lineText = nsString.substring(with: lineRange)
                 let effectiveLanguage = syntaxIndex.sectionLanguage(at: lineRange.location) ?? language

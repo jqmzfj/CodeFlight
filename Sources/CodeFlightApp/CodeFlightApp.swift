@@ -409,13 +409,13 @@ final class WorkbenchModel: ObservableObject {
     }
 
     func checkoutBranch(_ branch: String) {
-        guard let project = selectedProject, !isGitBusy, canLeaveConflict() else { return }
+        guard let project = selectedProject, !isGitBusy, canLeaveConflict(), canLeaveUnsavedEdits() else { return }
         conflictDocument = nil
         runGitOperation(project) { await GitService.checkout(branch: branch, at: project.path) }
     }
 
     func checkoutRemoteBranch(_ remoteBranch: String) {
-        guard let project = selectedProject, !isGitBusy, canLeaveConflict() else { return }
+        guard let project = selectedProject, !isGitBusy, canLeaveConflict(), canLeaveUnsavedEdits() else { return }
         conflictDocument = nil
         let remote = gitRemotes.sorted { $0.name.count > $1.name.count }.first { remoteBranch.hasPrefix($0.name + "/") }
         let localName = remote.map { String(remoteBranch.dropFirst($0.name.count + 1)) } ?? remoteBranch.split(separator: "/", maxSplits: 1).dropFirst().joined(separator: "/")
@@ -426,8 +426,8 @@ final class WorkbenchModel: ObservableObject {
         guard let project = selectedProject, !isGitBusy else {
             completion?(CommandResult(output: "请选择项目并等待当前 Git 操作完成。 / Select a project and wait for Git to finish.", status: 1)); return
         }
-        if checkout && !canLeaveConflict() {
-            completion?(CommandResult(output: "已保留未保存的冲突结果。 / Unsaved conflict result was kept.", status: 1)); return
+        if checkout && (!canLeaveConflict() || !canLeaveUnsavedEdits()) {
+            completion?(CommandResult(output: "已保留未保存的修改或冲突结果。 / Unsaved edits or conflict result were kept.", status: 1)); return
         }
         runGitOperation(project, presentError: completion == nil, completion: completion) {
             await GitService.createBranch(name, checkout: checkout, from: baseBranch, at: project.path)
@@ -506,13 +506,13 @@ final class WorkbenchModel: ObservableObject {
     }
 
     func mergeBranch(_ name: String) {
-        guard let project = selectedProject, !isGitBusy, canLeaveConflict() else { return }
+        guard let project = selectedProject, !isGitBusy, canLeaveConflict(), canLeaveUnsavedEdits() else { return }
         conflictDocument = nil
         runGitOperation(project) { await GitService.merge(name, at: project.path) }
     }
 
     func rebaseBranch(_ name: String) {
-        guard let project = selectedProject, !isGitBusy, canLeaveConflict() else { return }
+        guard let project = selectedProject, !isGitBusy, canLeaveConflict(), canLeaveUnsavedEdits() else { return }
         conflictDocument = nil
         runGitOperation(project) { await GitService.rebase(name, at: project.path) }
     }
@@ -539,6 +539,9 @@ final class WorkbenchModel: ObservableObject {
         if action == .stageAll, gitChanges.contains(where: \.isConflicted) {
             errorMessage = language == .chinese ? "请先解决冲突文件，再暂存全部。" : "Resolve conflicts before staging all files."
             return
+        }
+        if action != .fetch && action != .push {
+            guard canLeaveUnsavedEdits() else { return }
         }
         if action == .push { gitSyncKind = .push; return }
         if action == .pull { gitSyncKind = .pull; return }
@@ -801,7 +804,7 @@ final class WorkbenchModel: ObservableObject {
     /// IDEA-style inline Amend with explicit checked paths: amends HEAD directly
     /// using the commit panel's message and checked files without a modal.
     func amendInline(checkedPaths: [String]? = nil, pushAfter: Bool = false, onComplete: (@MainActor (Bool) -> Void)? = nil) {
-        guard let project = selectedProject, !isGitBusy else { return }
+        guard let project = selectedProject, !isGitBusy, canLeaveUnsavedEdits() else { return }
         let trimmed = commitMessage.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             errorMessage = Copy.t("请输入修正后的提交说明。", "Enter a commit message before amending.", language: language)
@@ -830,7 +833,7 @@ final class WorkbenchModel: ObservableObject {
     /// IDEA-style Changelist Commit: automatically stages the checked files
     /// (unstage any unchecked staged files) and commits in one step.
     func commitCheckedPaths(_ paths: [String], pushAfter: Bool = false, onComplete: (@MainActor (Bool) -> Void)? = nil) {
-        guard let project = selectedProject, !isGitBusy else { return }
+        guard let project = selectedProject, !isGitBusy, canLeaveUnsavedEdits() else { return }
         guard !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard !paths.isEmpty else {
             errorMessage = language == .chinese ? "请至少勾选一个要提交的文件。" : "Check at least one file to commit."
@@ -874,6 +877,7 @@ final class WorkbenchModel: ObservableObject {
     /// panel, falling back to the currently open file in the editor/diff.
     func rollbackCurrentFile() {
         guard let project = selectedProject, !isGitBusy, isGitRepository else { return }
+        clearEditorDirtyState()
         if !selectedCommitChangePaths.isEmpty {
             let selectedTargets = gitChanges.filter { selectedCommitChangePaths.contains($0.path) && $0.isUnstaged && !$0.isConflicted }
             if !selectedTargets.isEmpty {
@@ -889,7 +893,7 @@ final class WorkbenchModel: ObservableObject {
     }
 
     func commitChanges(pushAfter: Bool = false) {
-        guard let project = selectedProject, !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard let project = selectedProject, canLeaveUnsavedEdits(), !commitMessage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard gitChanges.contains(where: { $0.isStaged }) else {
             errorMessage = language == .chinese ? "请先暂存至少一个文件，再提交。" : "Stage at least one file before committing."
             return
@@ -1515,6 +1519,9 @@ final class WorkbenchModel: ObservableObject {
     }
 
     func promptRenameItem(at path: String) {
+        if selectedFile == path || selectedFile.hasPrefix(path + "/") {
+            guard canLeaveUnsavedEdits() else { return }
+        }
         let url = URL(fileURLWithPath: path)
         guard let newName = promptInput(
             title: Copy.t("重命名", "Rename", language: language),
@@ -1530,6 +1537,7 @@ final class WorkbenchModel: ObservableObject {
             }
             if selectedFile == oldPath {
                 selectedFile = newPath
+                loadedFileRevision = FileRevision.read(newPath)
             }
             Task {
                 await PreviewCache.shared.invalidate(path: oldPath)
@@ -1547,7 +1555,9 @@ final class WorkbenchModel: ObservableObject {
             message: Copy.t("“\(url.lastPathComponent)”将被移到废纸篓，可在废纸篓中恢复。", "‘\(url.lastPathComponent)’ will be moved to the Trash.", language: language)
         ) else { return }
         if selectedFile == path || selectedFile.hasPrefix(path + "/") {
-            autoSaveTask?.cancel()
+            clearEditorDirtyState()
+            loadedFileGeneration = nil
+            loadedFileRevision = nil
             externalConflictPath = nil
             editorDraft = ""
         }

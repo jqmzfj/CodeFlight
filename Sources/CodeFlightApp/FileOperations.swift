@@ -97,7 +97,12 @@ enum FileManagementService {
     }
 
     static func writeText(_ content: String, to path: String, encoding: FileTextEncoding = .utf8) throws {
-        let url = URL(fileURLWithPath: path)
+        // Resolve symlinks so atomic writes update the target file instead of
+        // replacing a symlink with a regular file, and preserve POSIX permissions (e.g. +x scripts).
+        let rawURL = URL(fileURLWithPath: path)
+        let targetURL = rawURL.resolvingSymlinksInPath()
+        let existingPermissions = (try? FileManager.default.attributesOfItem(atPath: targetURL.path)[.posixPermissions]) as? NSNumber
+
         let data: Data
         switch encoding {
         case .utf8:
@@ -111,7 +116,10 @@ enum FileManagementService {
             data = content.data(using: .isoLatin1) ?? Data(content.utf8)
         }
         do {
-            try data.write(to: url, options: .atomic)
+            try data.write(to: targetURL, options: .atomic)
+            if let existingPermissions {
+                try? FileManager.default.setAttributes([.posixPermissions: existingPermissions], ofItemAtPath: targetURL.path)
+            }
         } catch {
             throw FileManagementError.operationFailed(error.localizedDescription)
         }
