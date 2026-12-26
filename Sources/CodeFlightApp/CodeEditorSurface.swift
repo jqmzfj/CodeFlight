@@ -319,8 +319,9 @@ struct CodeEditorSurface: NSViewRepresentable {
             while cursor < fullLength {
                 let lineRange = nsString.lineRange(for: NSRange(location: cursor, length: 0))
                 let lineText = nsString.substring(with: lineRange)
+                let effectiveLanguage = syntaxIndex.sectionLanguage(at: lineRange.location) ?? language
                 let tokens = syntaxIndex.tokens(in: lineRange)
-                let styled = SyntaxHighlighter.attributed(lineText, language: language, search: trimmedSearch, protectedTokens: tokens)
+                let styled = SyntaxHighlighter.attributed(lineText, language: effectiveLanguage, search: trimmedSearch, protectedTokens: tokens)
                 styled.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: styled.length)) { value, range, _ in
                     if let color = value as? NSColor, color != NSColor.labelColor {
                         storage.addAttribute(.foregroundColor, value: color, range: NSRange(location: lineRange.location + range.location, length: range.length))

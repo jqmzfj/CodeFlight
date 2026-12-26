@@ -443,4 +443,62 @@ final class FileManagementAndEditorTests: XCTestCase {
         let selectColor = sqlStyled.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
         XCTAssertEqual(selectColor, SyntaxPalette.keyword)
     }
+
+    @MainActor
+    func testJetBrainsCoreLanguageSyntaxHighlighting() {
+        // Vue SFC section detection (<template> -> html, <script> -> ts, <style> -> css)
+        let vueCode = """
+        <template>
+          <div @click="handleClick">{{ title }}</div>
+        </template>
+        <script setup lang="ts">
+        const title = "hello"
+        </script>
+        <style scoped>
+        .box { color: #ff0000; }
+        </style>
+        """
+        let vueIndex = CodeSyntaxIndex.prepare(vueCode, language: "vue")
+        let nsVue = vueCode as NSString
+        XCTAssertEqual(vueIndex.sectionLanguage(at: nsVue.range(of: "<div").location), "html")
+        XCTAssertEqual(vueIndex.sectionLanguage(at: nsVue.range(of: "const title").location), "ts")
+        XCTAssertEqual(vueIndex.sectionLanguage(at: nsVue.range(of: "color:").location), "css")
+
+        // React TSX: keyword + JSX tag + string
+        let tsx = SyntaxHighlighter.attributed("const view = <Button label=\"ok\" />", language: "tsx")
+        XCTAssertEqual(tsx.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, SyntaxPalette.keyword)
+        let tagPos = ("const view = <Button label=\"ok\" />" as NSString).range(of: "<Button").location
+        XCTAssertEqual(tsx.attribute(.foregroundColor, at: tagPos, effectiveRange: nil) as? NSColor, SyntaxPalette.tag)
+
+        // Java: @Service annotation + public keyword + method call
+        let javaLine = "@Service public void saveOrder() {}"
+        let javaStyled = SyntaxHighlighter.attributed(javaLine, language: "java")
+        XCTAssertEqual(javaStyled.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, SyntaxPalette.annotation)
+        let pubPos = (javaLine as NSString).range(of: "public").location
+        XCTAssertEqual(javaStyled.attribute(.foregroundColor, at: pubPos, effectiveRange: nil) as? NSColor, SyntaxPalette.keyword)
+        let methodPos = (javaLine as NSString).range(of: "saveOrder").location
+        XCTAssertEqual(javaStyled.attribute(.foregroundColor, at: methodPos, effectiveRange: nil) as? NSColor, SyntaxPalette.function)
+
+        // PHP: $user variable (property purple) + #[Route] attribute + keyword
+        let phpLine = "#[Route] public function show($user) { return $user; }"
+        let phpStyled = SyntaxHighlighter.attributed(phpLine, language: "php")
+        XCTAssertEqual(phpStyled.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, SyntaxPalette.annotation)
+        let varPos = (phpLine as NSString).range(of: "$user").location
+        XCTAssertEqual(phpStyled.attribute(.foregroundColor, at: varPos, effectiveRange: nil) as? NSColor, SyntaxPalette.property)
+
+        // Go: defer keyword + function call
+        let goLine = "defer file.Close()"
+        let goStyled = SyntaxHighlighter.attributed(goLine, language: "go")
+        XCTAssertEqual(goStyled.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor, SyntaxPalette.keyword)
+        let closePos = (goLine as NSString).range(of: "Close").location
+        XCTAssertEqual(goStyled.attribute(.foregroundColor, at: closePos, effectiveRange: nil) as? NSColor, SyntaxPalette.function)
+
+        // JSON: key (property purple) vs string value (string green)
+        let jsonLine = "  \"name\": \"codeflight\""
+        let jsonStyled = SyntaxHighlighter.attributed(jsonLine, language: "json")
+        let keyPos = (jsonLine as NSString).range(of: "\"name\"").location
+        let valPos = (jsonLine as NSString).range(of: "\"codeflight\"").location
+        XCTAssertEqual(jsonStyled.attribute(.foregroundColor, at: keyPos, effectiveRange: nil) as? NSColor, SyntaxPalette.property)
+        XCTAssertEqual(jsonStyled.attribute(.foregroundColor, at: valPos, effectiveRange: nil) as? NSColor, SyntaxPalette.string)
+    }
 }

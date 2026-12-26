@@ -594,8 +594,9 @@ struct NativeTextSurface: NSViewRepresentable {
                 let length = end - offset
                 guard length > 0 else { continue }
                 let line = source.substring(with: NSRange(location: offset, length: length))
+                let effectiveLanguage = document.syntax?.sectionLanguage(at: offset) ?? language
                 let tokens = document.syntax.flatMap { $0.language == language ? $0.tokens(in: NSRange(location: offset, length: length)) : nil }
-                let attributed = SyntaxHighlighter.attributed(line, language: language, search: search, protectedTokens: tokens)
+                let attributed = SyntaxHighlighter.attributed(line, language: effectiveLanguage, search: search, protectedTokens: tokens)
                 attributed.enumerateAttributes(in: NSRange(location: 0, length: length)) { values, range, _ in
                     let colors = values.filter { $0.key == .foregroundColor || $0.key == .backgroundColor }
                     manager.setTemporaryAttributes(colors, forCharacterRange: NSRange(location: offset + range.location, length: range.length))

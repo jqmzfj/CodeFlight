@@ -15,7 +15,7 @@ enum WorkbenchChipMetrics {
 
 /// Shared semantic surfaces modeled after Xcode's native macOS light & dark palette.
 enum WorkbenchChrome {
-    static let editorColor = dynamicColor("editor", light: (1.000, 1.000, 1.000), dark: (0.122, 0.122, 0.141))
+    static let editorColor = dynamicColor("editor", light: (1.000, 1.000, 1.000), dark: (0.118, 0.122, 0.133))
     static let editor = Color(nsColor: editorColor)
     static let canvasColor = dynamicColor("canvas", light: (0.925, 0.925, 0.937), dark: (0.106, 0.106, 0.122))
     static let canvas = Color(nsColor: canvasColor)

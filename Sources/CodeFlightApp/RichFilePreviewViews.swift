@@ -105,16 +105,21 @@ struct ImageFilePreviewView: View {
         .task(id: path) {
             let loadedPath = path
             fileSizeBytes = FilePreviewReader.fileSize(path: loadedPath)
-            let loaded = await Task.detached(priority: .userInitiated) { () -> (NSImage?, CGSize?) in
-                guard let img = NSImage(contentsOfFile: loadedPath) else { return (nil, nil) }
-                if let rep = img.representations.first, rep.pixelsWide > 0 && rep.pixelsHigh > 0 {
-                    return (img, CGSize(width: rep.pixelsWide, height: rep.pixelsHigh))
-                }
-                return (img, img.size)
+            let data = await Task.detached(priority: .userInitiated) {
+                try? Data(contentsOf: URL(fileURLWithPath: loadedPath))
             }.value
             guard path == loadedPath else { return }
-            image = loaded.0
-            pixelSize = loaded.1
+            if let data, let img = NSImage(data: data) {
+                image = img
+                if let rep = img.representations.first, rep.pixelsWide > 0 && rep.pixelsHigh > 0 {
+                    pixelSize = CGSize(width: rep.pixelsWide, height: rep.pixelsHigh)
+                } else {
+                    pixelSize = img.size
+                }
+            } else {
+                image = nil
+                pixelSize = nil
+            }
         }
     }
 }
