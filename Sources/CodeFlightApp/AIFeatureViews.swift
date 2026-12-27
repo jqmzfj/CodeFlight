@@ -44,8 +44,8 @@ struct AISettingsSection: View {
                         presetButton("DeepSeek") {
                             model.aiConfig.provider = .openAICompatible
                             model.aiConfig.baseURL = "https://api.deepseek.com/v1"
-                            model.aiConfig.primaryModel = "deepseek-chat"
-                            model.aiConfig.reasoningSlot.model = "deepseek-reasoner"
+                            model.aiConfig.primaryModel = "deepseek-flash"
+                            model.aiConfig.reasoningSlot.model = "deepseek-v4-pro"
                             model.aiConfig.reasoningSlot.reusePrimaryEndpoint = true
                             model.saveAIConfiguration()
                         }
@@ -188,16 +188,7 @@ struct AISettingsSection: View {
                             .font(.system(size: 12, weight: .medium))
                         Spacer()
                         if model.aiConfig.mcpEnabled {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(model.mcpServer.isRunning ? Color.green : Color.orange)
-                                    .frame(width: 7, height: 7)
-                                Text(model.mcpServer.isRunning
-                                     ? "127.0.0.1:\(model.mcpServer.activePort)"
-                                     : (model.mcpServer.lastError ?? text("启动中…", "Starting…")))
-                                    .font(.system(size: 10.5, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                            }
+                            MCPStatusBadge(mcpServer: model.mcpServer, language: model.language)
                         }
                     }
 
@@ -281,6 +272,10 @@ struct AISettingsSection: View {
             }
         }
         .onAppear { portText = String(model.aiConfig.mcpPort) }
+        .onChange(of: model.aiConfig.mcpEnabled) { _ in
+            saveDebounceTask?.cancel()
+            model.saveAIConfiguration()
+        }
         .onChange(of: model.aiConfig) { _ in
             saveDebounceTask?.cancel()
             saveDebounceTask = Task { @MainActor in
@@ -413,6 +408,24 @@ struct AISettingsSection: View {
                 .padding(14).frame(maxWidth: .infinity, alignment: .leading)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.07)))
+        }
+    }
+}
+
+private struct MCPStatusBadge: View {
+    @ObservedObject var mcpServer: CodeFlightMCPServer
+    let language: AppLanguage
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(mcpServer.isRunning ? Color.green : Color.orange)
+                .frame(width: 7, height: 7)
+            Text(mcpServer.isRunning
+                 ? "127.0.0.1:\(mcpServer.activePort)"
+                 : (mcpServer.lastError ?? Copy.t("启动中…", "Starting…", language: language)))
+                .font(.system(size: 10.5, design: .monospaced))
+                .foregroundStyle(.secondary)
         }
     }
 }
