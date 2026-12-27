@@ -37,9 +37,9 @@ extension WorkbenchModel {
     }
 
     func openInitialPreview(_ project: Project, tree: [FileItem]) {
-        guard !previewWasClosed, selectedFile.isEmpty else { return }
-        if case .diff = projectEditorLocations[project.id] { return }
-        if let first = tree.first(where: { !$0.isDirectory }) { openFilePath(first.path) }
+        // Intentionally do not auto-open a random file when switching to a project
+        // with no open tabs; match IDEA / Xcode by keeping the editor empty until
+        // the user opens a file or restores previously opened tabs.
     }
 
     func restoreProjectDiff(_ project: Project, changes: [GitChange]) {
