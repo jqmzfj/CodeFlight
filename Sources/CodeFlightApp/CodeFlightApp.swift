@@ -1156,11 +1156,6 @@ final class WorkbenchModel: ObservableObject {
                 fileItems = []
             }
             restoreProjectEditor(project)
-            if selectedFile.isEmpty, !previewWasClosed {
-                if let first = firstFile(in: fileItems) {
-                    openFilePath(first.path)
-                }
-            }
         }
         projectRefreshTask = Task { [weak self] in
             await self?.refreshProject(project)
@@ -2042,20 +2037,8 @@ final class WorkbenchModel: ObservableObject {
         snapshotProject(project.id)
         let projectRoot = url.standardizedFileURL.path
         let selectedFileBelongsToProject = selectedFile.hasPrefix(projectRoot + "/")
-        if !previewWasClosed, historyCommit == nil, conflictDocument == nil, (!selectedFileBelongsToProject || !FileManager.default.fileExists(atPath: selectedFile)) {
-            // The root listing is intentionally shallow for large projects. If it
-            // contains only directories, find one preview target one directory at
-            // a time instead of recursively materializing the whole tree.
-            let firstPath: String?
-            if let first = firstFile(in: tree) {
-                firstPath = first.path
-            } else {
-                firstPath = await Task.detached(priority: .utility) {
-                    FileTreeLoader.firstFileURL(url: url)?.path
-                }.value
-            }
-            guard selectedProjectID == project.id, refreshID == requestID else { return }
-            if let firstPath { openFilePath(firstPath) }
+        if !selectedFile.isEmpty, historyCommit == nil, conflictDocument == nil, (!selectedFileBelongsToProject || !FileManager.default.fileExists(atPath: selectedFile)) {
+            closePreview()
         }
         isLoading = false
         // Machine-wide probes have their own lifecycle. Never keep a repository
@@ -2063,8 +2046,6 @@ final class WorkbenchModel: ObservableObject {
         if !dockerLoaded { refreshDocker() }
         if !environmentLoaded { refreshEnvironment() }
     }
-
-    private func firstFile(in items: [FileItem]) -> FileItem? { for item in items { if !item.isDirectory { return item }; if let child = firstFile(in: item.children) { return child } }; return nil }
 
 
 }
