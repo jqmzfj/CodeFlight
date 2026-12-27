@@ -56,6 +56,111 @@ struct AIModelSlot: Codable, Equatable, Sendable {
     var baseURL: String = ""
     var apiKey: String = ""
     var model: String = ""
+    var useProxy: Bool = false
+
+    init(
+        reusePrimaryEndpoint: Bool = true,
+        provider: AIProviderKind = .openAICompatible,
+        baseURL: String = "",
+        apiKey: String = "",
+        model: String = "",
+        useProxy: Bool = false
+    ) {
+        self.reusePrimaryEndpoint = reusePrimaryEndpoint
+        self.provider = provider
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.model = model
+        self.useProxy = useProxy
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        reusePrimaryEndpoint = try c.decodeIfPresent(Bool.self, forKey: .reusePrimaryEndpoint) ?? true
+        provider = try c.decodeIfPresent(AIProviderKind.self, forKey: .provider) ?? .openAICompatible
+        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? ""
+        apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        useProxy = try c.decodeIfPresent(Bool.self, forKey: .useProxy) ?? false
+    }
+}
+
+struct AIProxyConfig: Equatable, Hashable, Sendable {
+    enum Scheme: String, Equatable, Hashable, Sendable {
+        case http
+        case socks5
+    }
+    let scheme: Scheme
+    let host: String
+    let port: Int
+    let username: String?
+    let password: String?
+
+    var canonicalString: String {
+        let auth: String
+        if let u = username, !u.isEmpty {
+            auth = password.map { "\(u):\($0)@" } ?? "\(u)@"
+        } else {
+            auth = ""
+        }
+        return "\(scheme.rawValue)://\(auth)\(host):\(port)"
+    }
+}
+
+enum AIProxyParser {
+    /// Parses `http://127.0.0.1:7890`, `socks5://127.0.0.1:7891`, `127.0.0.1:7890`, or bare port `7890`.
+    static func parse(_ raw: String) -> AIProxyConfig? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        // Bare port shorthand, e.g. "7890" -> "http://127.0.0.1:7890"
+        if let barePort = Int(trimmed), (1...65535).contains(barePort) {
+            return AIProxyConfig(scheme: .http, host: "127.0.0.1", port: barePort, username: nil, password: nil)
+        }
+        let normalized = trimmed.contains("://") ? trimmed : "http://\(trimmed)"
+        guard let components = URLComponents(string: normalized),
+              let host = components.host, !host.isEmpty,
+              let port = components.port, (1...65535).contains(port) else {
+            return nil
+        }
+        let rawScheme = (components.scheme ?? "http").lowercased()
+        let scheme: AIProxyConfig.Scheme
+        switch rawScheme {
+        case "http", "https":
+            scheme = .http
+        case "socks5", "socks5h", "socks":
+            scheme = .socks5
+        default:
+            return nil
+        }
+        return AIProxyConfig(
+            scheme: scheme,
+            host: host,
+            port: port,
+            username: components.user,
+            password: components.password
+        )
+    }
+
+    static func isLoopbackURL(_ rawURL: String) -> Bool {
+        guard let url = URL(string: rawURL), let host = url.host?.lowercased() else { return false }
+        return host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "[::1]"
+    }
+}
+
+enum AIConflictMergePolicy: String, CaseIterable, Identifiable, Codable, Sendable {
+    case conservative = "conservative"
+    case smartAssist = "smart_assist"
+
+    var id: String { rawValue }
+
+    func title(_ language: AppLanguage) -> String {
+        switch self {
+        case .conservative:
+            return Copy.t("保守确认（每次手动点击采纳）", "Conservative (always confirm manually)", language: language)
+        case .smartAssist:
+            return Copy.t("智能辅助（高把握自动，业务冲突强制人工拍板）", "Smart Assist (auto on mechanical, ask on business conflicts)", language: language)
+        }
+    }
 }
 
 struct ResolvedAIModelEndpoint: Equatable, Sendable {
@@ -63,12 +168,27 @@ struct ResolvedAIModelEndpoint: Equatable, Sendable {
     let baseURL: String
     let apiKey: String
     let model: String
+    let proxy: AIProxyConfig?
+
+    init(
+        provider: AIProviderKind,
+        baseURL: String,
+        apiKey: String,
+        model: String,
+        proxy: AIProxyConfig? = nil
+    ) {
+        self.provider = provider
+        self.baseURL = baseURL
+        self.apiKey = apiKey
+        self.model = model
+        self.proxy = proxy
+    }
 
     var isConfigured: Bool {
         let u = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !u.isEmpty, !m.isEmpty else { return false }
-        if u.contains("127.0.0.1") || u.contains("localhost") { return true }
+        if AIProxyParser.isLoopbackURL(u) { return true }
         return !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
@@ -95,6 +215,10 @@ struct AIConfiguration: Codable, Equatable, Sendable {
     var baseURL: String = AIProviderKind.openAICompatible.defaultBaseURL
     var apiKey: String = ""
     var primaryModel: String = AIProviderKind.openAICompatible.defaultModel
+    var primaryUseProxy: Bool = false
+
+    // Shared optional local proxy (each model tier opts in independently via checkbox)
+    var proxyURL: String = ""
 
     // Optional Fast (Lite) & Reasoning (Pro) tiers — fall back to Primary when empty
     var fastSlot: AIModelSlot = AIModelSlot(reusePrimaryEndpoint: true)
@@ -102,6 +226,7 @@ struct AIConfiguration: Codable, Equatable, Sendable {
 
     var commitStyle: AICommitStyle = .chineseConcise
     var customCommitPrompt: String = ""
+    var conflictMergePolicy: AIConflictMergePolicy = .conservative
 
     // Mode 2: Local MCP bridge (default OFF until user explicitly enables it)
     var mcpEnabled: Bool = false
@@ -111,12 +236,43 @@ struct AIConfiguration: Codable, Equatable, Sendable {
     var mcpConfirmLocalGitWrites: Bool = true
     var mcpAllowTerminalRead: Bool = false
 
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decodeIfPresent(AIProviderKind.self, forKey: .provider) ?? .openAICompatible
+        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? AIProviderKind.openAICompatible.defaultBaseURL
+        apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey) ?? ""
+        primaryModel = try c.decodeIfPresent(String.self, forKey: .primaryModel) ?? AIProviderKind.openAICompatible.defaultModel
+        primaryUseProxy = try c.decodeIfPresent(Bool.self, forKey: .primaryUseProxy) ?? false
+        proxyURL = try c.decodeIfPresent(String.self, forKey: .proxyURL) ?? ""
+        fastSlot = try c.decodeIfPresent(AIModelSlot.self, forKey: .fastSlot) ?? AIModelSlot(reusePrimaryEndpoint: true)
+        reasoningSlot = try c.decodeIfPresent(AIModelSlot.self, forKey: .reasoningSlot) ?? AIModelSlot(reusePrimaryEndpoint: true)
+        commitStyle = try c.decodeIfPresent(AICommitStyle.self, forKey: .commitStyle) ?? .chineseConcise
+        customCommitPrompt = try c.decodeIfPresent(String.self, forKey: .customCommitPrompt) ?? ""
+        conflictMergePolicy = try c.decodeIfPresent(AIConflictMergePolicy.self, forKey: .conflictMergePolicy) ?? .conservative
+        mcpEnabled = try c.decodeIfPresent(Bool.self, forKey: .mcpEnabled) ?? false
+        mcpPort = try c.decodeIfPresent(Int.self, forKey: .mcpPort) ?? 47832
+        mcpAuthToken = try c.decodeIfPresent(String.self, forKey: .mcpAuthToken) ?? Self.generateToken()
+        mcpAllowLocalGit = try c.decodeIfPresent(Bool.self, forKey: .mcpAllowLocalGit) ?? true
+        mcpConfirmLocalGitWrites = try c.decodeIfPresent(Bool.self, forKey: .mcpConfirmLocalGitWrites) ?? true
+        mcpAllowTerminalRead = try c.decodeIfPresent(Bool.self, forKey: .mcpAllowTerminalRead) ?? false
+    }
+
     func resolvedEndpoint(for tier: AIModelTier) -> ResolvedAIModelEndpoint {
+        let parsedProxy = AIProxyParser.parse(proxyURL)
+        func effectiveProxy(useProxy: Bool, targetURL: String) -> AIProxyConfig? {
+            guard useProxy, let parsedProxy, !AIProxyParser.isLoopbackURL(targetURL) else { return nil }
+            return parsedProxy
+        }
+
+        let primaryBase = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let primary = ResolvedAIModelEndpoint(
             provider: provider,
-            baseURL: baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            baseURL: primaryBase,
             apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
-            model: primaryModel.trimmingCharacters(in: .whitespacesAndNewlines)
+            model: primaryModel.trimmingCharacters(in: .whitespacesAndNewlines),
+            proxy: effectiveProxy(useProxy: primaryUseProxy, targetURL: primaryBase)
         )
         let slot: AIModelSlot
         switch tier {
@@ -134,14 +290,17 @@ struct AIConfiguration: Codable, Equatable, Sendable {
                 provider: primary.provider,
                 baseURL: primary.baseURL,
                 apiKey: primary.apiKey,
-                model: slotModel
+                model: slotModel,
+                proxy: effectiveProxy(useProxy: slot.useProxy || primaryUseProxy, targetURL: primary.baseURL)
             )
         }
+        let slotBase = slot.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         let candidate = ResolvedAIModelEndpoint(
             provider: slot.provider,
-            baseURL: slot.baseURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            baseURL: slotBase,
             apiKey: slot.apiKey.trimmingCharacters(in: .whitespacesAndNewlines),
-            model: slotModel
+            model: slotModel,
+            proxy: effectiveProxy(useProxy: slot.useProxy, targetURL: slotBase)
         )
         return candidate.isConfigured ? candidate : primary
     }
@@ -227,6 +386,7 @@ final class AIConfigurationStore: @unchecked Sendable {
         decoded.apiKey = LocalSecretCipher.decrypt(decoded.apiKey)
         decoded.fastSlot.apiKey = LocalSecretCipher.decrypt(decoded.fastSlot.apiKey)
         decoded.reasoningSlot.apiKey = LocalSecretCipher.decrypt(decoded.reasoningSlot.apiKey)
+        decoded.proxyURL = LocalSecretCipher.decrypt(decoded.proxyURL)
         decoded.mcpAuthToken = LocalSecretCipher.decrypt(decoded.mcpAuthToken)
         if decoded.mcpAuthToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             decoded.mcpAuthToken = AIConfiguration.generateToken()
@@ -243,6 +403,7 @@ final class AIConfigurationStore: @unchecked Sendable {
         persisted.apiKey = LocalSecretCipher.encrypt(config.apiKey)
         persisted.fastSlot.apiKey = LocalSecretCipher.encrypt(config.fastSlot.apiKey)
         persisted.reasoningSlot.apiKey = LocalSecretCipher.encrypt(config.reasoningSlot.apiKey)
+        persisted.proxyURL = LocalSecretCipher.encrypt(config.proxyURL)
         persisted.mcpAuthToken = LocalSecretCipher.encrypt(config.mcpAuthToken)
 
         let fm = FileManager.default

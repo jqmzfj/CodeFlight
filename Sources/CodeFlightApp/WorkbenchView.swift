@@ -142,16 +142,9 @@ struct WorkbenchView: View {
         .sheet(isPresented: $model.showConflictListSheet) { GitConflictListSheet(model: model) }
         .sheet(isPresented: $model.showProjectTextSearch) { ProjectTextSearchSheet(model: model) }
         .sheet(isPresented: $model.showGoToLineSheet) { GoToLineSheet(model: model) }
-        .sheet(item: $model.aiReviewRequest) { req in AICodeReviewSheet(model: model, projectPath: req.projectPath, diff: req.diff) }
+        .sheet(item: $model.aiReviewRequest) { req in AICodeReviewSheet(model: model, projectPath: req.projectPath, paths: req.paths, initialDiff: req.diff) }
         .sheet(item: $model.aiDiagnosisRequest) { req in AIRunLogDiagnosisSheet(model: model, command: req.command, output: req.output) }
         .sheet(item: $model.aiSummaryRequest) { req in AIGitSummarySheet(model: model, title: req.title, commitsText: req.commitsText) }
-        .sheet(isPresented: $model.showAISelectionAssist) {
-            AISelectionAssistSheet(
-                model: model,
-                filePath: model.selectedFile,
-                fullContent: model.shouldUseInlineEditor ? model.editorDraft : model.fileContent
-            )
-        }
         .sheet(item: $model.pushRejectedContext) { context in GitPushRejectedSheet(model: model, context: context) }
         .onChange(of: model.openReplaceRequest) { _ in
             guard canSearchPreview, model.shouldUseInlineEditor else { return }

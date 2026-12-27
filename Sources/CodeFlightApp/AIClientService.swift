@@ -21,32 +21,24 @@ struct AICodeReviewIssue: Identifiable, Equatable, Sendable {
 }
 
 struct AIConflictSuggestion: Equatable, Sendable {
+    enum ConflictKind: String, Equatable, Sendable {
+        case mechanical
+        case business
+    }
     let oursIntent: String
     let theirsIntent: String
+    let conflictType: ConflictKind
+    let needsHumanDecision: Bool
+    let reason: String
     let mergedCode: String
-}
 
-struct AIFixProposal: Equatable, Sendable {
-    let filePath: String
-    let relativePath: String
-    let originalContent: String
-    let fixedContent: String
-    let explanation: String
-    let originalRevision: FileRevision?
-}
-
-enum AISelectionTask: String, CaseIterable, Identifiable, Sendable {
-    case explain
-    case findBugs
-    case refactor
-
-    var id: String { rawValue }
-    func title(_ language: AppLanguage) -> String {
-        switch self {
-        case .explain: return Copy.t("解释代码", "Explain", language: language)
-        case .findBugs: return Copy.t("排查隐患", "Find Bugs", language: language)
-        case .refactor: return Copy.t("轻量改写", "Refactor", language: language)
-        }
+    /// Safe to auto-apply in Smart Assist mode ONLY when high-confidence mechanical,
+    /// non-empty, and guaranteed free of conflict markers.
+    var canAutoApply: Bool {
+        conflictType == .mechanical
+            && !needsHumanDecision
+            && !mergedCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !GitService.containsConflictMarkers(mergedCode)
     }
 }
 
@@ -136,12 +128,62 @@ enum AIClientService {
         return kept.joined(separator: "\n")
     }
 
-    private static let sharedSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 75
-        cfg.timeoutIntervalForResource = 150
-        return URLSession(configuration: cfg)
-    }()
+    /// Reuses URLSession connection pools per proxy configuration so we never leak
+    /// sessions while supporting per-model HTTP / SOCKS5 proxy opt-in with zero dependencies.
+    private final class SessionPool: @unchecked Sendable {
+        private let lock = NSLock()
+        private let directSession: URLSession
+        private var cachedProxyKey: AIProxyConfig?
+        private var cachedProxySession: URLSession?
+
+        init() {
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 75
+            cfg.timeoutIntervalForResource = 150
+            self.directSession = URLSession(configuration: cfg)
+        }
+
+        func session(for proxy: AIProxyConfig?) -> URLSession {
+            guard let proxy else { return directSession }
+            lock.lock()
+            defer { lock.unlock() }
+            if cachedProxyKey == proxy, let existing = cachedProxySession {
+                return existing
+            }
+            cachedProxySession?.finishTasksAndInvalidate()
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 75
+            cfg.timeoutIntervalForResource = 150
+            cfg.connectionProxyDictionary = AIClientService.proxyDictionary(for: proxy)
+            let created = URLSession(configuration: cfg)
+            cachedProxyKey = proxy
+            cachedProxySession = created
+            return created
+        }
+    }
+
+    private static let sessionPool = SessionPool()
+
+    static func proxyDictionary(for proxy: AIProxyConfig) -> [AnyHashable: Any] {
+        var dict: [AnyHashable: Any] = [
+            kCFNetworkProxiesProxyAutoConfigEnable as String: 0,
+            kCFNetworkProxiesExceptionsList as String: ["127.0.0.1", "localhost", "::1"]
+        ]
+        switch proxy.scheme {
+        case .http:
+            dict[kCFNetworkProxiesHTTPEnable as String] = 1
+            dict[kCFNetworkProxiesHTTPProxy as String] = proxy.host
+            dict[kCFNetworkProxiesHTTPPort as String] = proxy.port
+            dict[kCFNetworkProxiesHTTPSEnable as String] = 1
+            dict[kCFNetworkProxiesHTTPSProxy as String] = proxy.host
+            dict[kCFNetworkProxiesHTTPSPort as String] = proxy.port
+        case .socks5:
+            dict[kCFNetworkProxiesSOCKSEnable as String] = 1
+            dict[kCFNetworkProxiesSOCKSProxy as String] = proxy.host
+            dict[kCFNetworkProxiesSOCKSPort as String] = proxy.port
+        }
+        return dict
+    }
 
     static func complete(
         system: String,
@@ -153,7 +195,8 @@ enum AIClientService {
         guard endpoint.isConfigured else { throw AIClientError.notConfigured }
         let safeUser = GitDiagnosticRedactor.redact(user)
         let request = try buildRequest(system: system, user: safeUser, endpoint: endpoint)
-        let (data, response) = try await sharedSession.data(for: request)
+        let session = sessionPool.session(for: endpoint.proxy)
+        let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AIClientError.emptyResponse }
         guard (200...299).contains(http.statusCode) else {
             let body = GitDiagnosticRedactor.redact(String(data: data, encoding: .utf8) ?? "")
@@ -331,41 +374,6 @@ enum AIClientService {
         }
     }
 
-    /// Built-in Mode 1 Fix: uses Reasoning (strong) model to generate a complete fixed file
-    /// for preview and user-confirmed application (never writes directly to disk!).
-    /// Refuses files > 24,000 chars so full-file replacement can NEVER silently truncate code.
-    static func generateFixForIssue(
-        issue: AICodeReviewIssue,
-        fileContent: String,
-        config: AIConfiguration
-    ) async throws -> (fixedContent: String, explanation: String) {
-        let maxSafeFixChars = 24_000
-        guard fileContent.count <= maxSafeFixChars else {
-            throw AIClientError.fileTooLarge(maxSafeFixChars)
-        }
-        let system = """
-        你是一位资深全栈工程师。请针对指定问题最小化修复下面的文件内容，不要破坏无关代码和原有格式。
-        请严格返回 JSON 对象：
-        {"explanation":"一句话说明修复方式","fixedContent":"修复后的完整文件内容"}
-        """
-        let user = """
-        文件：\(issue.file)\(issue.line.map { " (第 \($0) 行附近)" } ?? "")
-        问题：\(issue.title)
-        详情：\(issue.detail)
-
-        --- 当前文件完整内容 ---
-        \(fileContent)
-        """
-        let raw = try await complete(system: system, user: user, tier: .reasoning, config: config)
-        let cleaned = extractJSONObject(from: raw)
-        if let data = cleaned.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let fixed = obj["fixedContent"] as? String, !fixed.isEmpty {
-            return (fixed, (obj["explanation"] as? String) ?? issue.title)
-        }
-        return (stripCodeFence(raw), issue.title)
-    }
-
     static func suggestConflictMerge(
         file: String,
         base: String?,
@@ -374,9 +382,11 @@ enum AIClientService {
         config: AIConfiguration
     ) async throws -> AIConflictSuggestion {
         let system = """
-        你是一位资深 Git 冲突合并专家。请分析以下冲突块的本地版本（Ours）、远程版本（Theirs）与共同祖先（Base，如有），
+        你是一位极其谨慎的资深 Git 冲突分析专家。请分析本地版本（Ours）、远程版本（Theirs）与共同祖先（Base，如有），并判断冲突性质：
+        - 只有纯粹的机械/非业务冲突（如双方各自新增互不干扰的 import、独立函数、注释/格式调整，且合并结果 100% 确定无业务语义矛盾）才能标记 conflictType="mechanical" 且 needsHumanDecision=false。
+        - 只要涉及业务逻辑分歧（如同一公式/条件/权限/配置值/文案被双方改成不同含义，或缺乏其他文件上下文无法确定取舍），必须标记 conflictType="business" 且 needsHumanDecision=true，绝不允许擅自猜测。
         严格返回 JSON 对象（不要多余说明）：
-        {"oursIntent":"一句话说明本地修改意图","theirsIntent":"一句话说明远程修改意图","mergedCode":"合并后的最终代码，绝不能包含 <<<<<<< ======= >>>>>>> 冲突标记"}
+        {"oursIntent":"一句话说明本地修改意图","theirsIntent":"一句话说明远程修改意图","conflictType":"mechanical|business","needsHumanDecision":true或false,"reason":"简明说明为何可安全合并或为何必须人工拍板","mergedCode":"建议合并代码（若必须人工拍板可留空字符串，绝不能包含 <<<<<<< ======= >>>>>>> 冲突标记）"}
         """
         var prompt = "文件：\(file)\n"
         if let base, !base.isEmpty { prompt += "\n--- 共同祖先 (Base) ---\n\(String(base.prefix(6000)))\n" }
@@ -389,15 +399,61 @@ enum AIClientService {
     static func parseConflictSuggestion(_ raw: String) -> AIConflictSuggestion {
         let cleaned = extractJSONObject(from: raw)
         if let data = cleaned.data(using: .utf8),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let merged = obj["mergedCode"] as? String {
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            let oursIntent = (obj["oursIntent"] as? String) ?? ""
+            let theirsIntent = (obj["theirsIntent"] as? String) ?? ""
+            let typeRaw = ((obj["conflictType"] as? String) ?? "business").lowercased()
+            let conflictType: AIConflictSuggestion.ConflictKind = typeRaw == "mechanical" ? .mechanical : .business
+            let merged = (obj["mergedCode"] as? String) ?? ""
+            let explicitNeedsHuman = obj["needsHumanDecision"] as? Bool
+            // Fail-safe: require human decision whenever uncertain, business conflict, empty, or contains markers.
+            let needsHuman = explicitNeedsHuman ?? (conflictType != .mechanical)
+                || conflictType != .mechanical
+                || merged.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                || GitService.containsConflictMarkers(merged)
+            let reason = (obj["reason"] as? String) ?? ""
             return AIConflictSuggestion(
-                oursIntent: (obj["oursIntent"] as? String) ?? "",
-                theirsIntent: (obj["theirsIntent"] as? String) ?? "",
+                oursIntent: oursIntent,
+                theirsIntent: theirsIntent,
+                conflictType: conflictType,
+                needsHumanDecision: needsHuman,
+                reason: reason,
                 mergedCode: merged
             )
         }
-        return AIConflictSuggestion(oursIntent: "", theirsIntent: "", mergedCode: stripCodeFence(raw))
+        // Unstructured fallback: NEVER auto-apply; force human review.
+        return AIConflictSuggestion(
+            oursIntent: "",
+            theirsIntent: "",
+            conflictType: .business,
+            needsHumanDecision: true,
+            reason: "AI 返回非结构化结果，请人工确认合并内容。",
+            mergedCode: stripCodeFence(raw)
+        )
+    }
+
+    static func formatConflictForExternalAI(
+        projectPath: String,
+        file: String,
+        base: String?,
+        ours: String,
+        theirs: String,
+        suggestion: AIConflictSuggestion?,
+        language: AppLanguage
+    ) -> String {
+        var parts: [String] = []
+        parts.append(Copy.t("请结合仓库上下文帮我判断并解决以下 Git 合并冲突（项目：\(projectPath)，文件：`\(file)`）：", "Please resolve this Git merge conflict using full repo context (project: \(projectPath), file: `\(file)`):", language: language))
+        if let s = suggestion {
+            if !s.oursIntent.isEmpty { parts.append("- 本地意图：\(s.oursIntent)") }
+            if !s.theirsIntent.isEmpty { parts.append("- 远程意图：\(s.theirsIntent)") }
+            if !s.reason.isEmpty { parts.append("- 分歧说明：\(s.reason)") }
+        }
+        if let base, !base.isEmpty {
+            parts.append("\n### Base (共同祖先)\n```\n\(base)\n```")
+        }
+        parts.append("\n### Ours (本地版本)\n```\n\(ours)\n```")
+        parts.append("\n### Theirs (远程版本)\n```\n\(theirs)\n```")
+        return parts.joined(separator: "\n")
     }
 
     static func diagnoseRunLog(command: String, output: String, tier: AIModelTier = .primary, config: AIConfiguration) async throws -> String {
@@ -405,34 +461,6 @@ enum AIClientService {
         let system = "你是一位全栈排障专家（熟悉 React/Vue/Node/Go/PHP/Java）。请根据运行命令和日志输出，用简洁中文给出：1) 核心报错原因；2) 具体排查与修复步骤。"
         let user = "运行命令：\(command)\n\n运行日志末尾：\n\(tail)"
         return try await complete(system: system, user: user, tier: tier, config: config)
-    }
-
-    static func assistSelection(
-        file: String,
-        code: String,
-        task: AISelectionTask,
-        customInstruction: String,
-        tier: AIModelTier? = nil,
-        config: AIConfiguration
-    ) async throws -> String {
-        let clipped = String(code.prefix(12_000))
-        switch task {
-        case .explain:
-            let system = "你是资深代码阅读助手。请用清晰简洁的中文解释这段代码的职责、核心逻辑和关键细节。"
-            return try await complete(system: system, user: "文件：\(file)\n\n```\n\(clipped)\n```", tier: tier ?? .fast, config: config)
-        case .findBugs:
-            let system = "你是资深代码审计专家。请指出这段代码中可能存在的 Bug、边界问题、性能隐患或安全风险，并给出简明修复方案。"
-            return try await complete(system: system, user: "文件：\(file)\n\n```\n\(clipped)\n```", tier: tier ?? .primary, config: config)
-        case .refactor:
-            let maxSafeRefactorChars = 12_000
-            guard code.count <= maxSafeRefactorChars else {
-                throw AIClientError.fileTooLarge(maxSafeRefactorChars)
-            }
-            let extra = customInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
-            let system = "你是资深代码重构专家。请根据要求改写代码。只返回改写后的完整代码片段，不要加解释文字。\(extra.isEmpty ? "" : "用户要求：\(extra)")"
-            let raw = try await complete(system: system, user: "文件：\(file)\n\n```\n\(code)\n```", tier: tier ?? .primary, config: config)
-            return stripCodeFence(raw)
-        }
     }
 
     static func summarizeCommits(title: String, commitsText: String, kind: AISummaryKind, config: AIConfiguration) async throws -> String {

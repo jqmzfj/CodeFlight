@@ -4,6 +4,7 @@ import AppKit
 struct AICodeReviewRequest: Identifiable {
     let id = UUID()
     let projectPath: String
+    let paths: [String]
     let diff: String
 }
 
@@ -23,8 +24,8 @@ struct AIGitSummaryRequest: Identifiable {
 
 struct AISettingsSection: View {
     @ObservedObject var model: WorkbenchModel
-    @State private var testing = false
-    @State private var testStatus: (ok: Bool, message: String)?
+    @State private var testingTier: AIModelTier?
+    @State private var tierTestStatus: [AIModelTier: (ok: Bool, message: String)] = [:]
     @State private var copiedFeedback: String?
     @State private var showFastSlot = false
     @State private var showReasoningSlot = false
@@ -100,6 +101,26 @@ struct AISettingsSection: View {
                             .font(.system(size: 11.5, design: .monospaced))
                     }
 
+                    LabeledContent(text("本地代理（可选）", "Local Proxy (Optional)")) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            TextField("http://127.0.0.1:7890 / socks5://127.0.0.1:7891 / 7890", text: $model.aiConfig.proxyURL)
+                                .textFieldStyle(.roundedBorder)
+                                .font(.system(size: 11.5, design: .monospaced))
+                            if !model.aiConfig.proxyURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                if let parsed = AIProxyParser.parse(model.aiConfig.proxyURL) {
+                                    Text(text("已识别：\(parsed.scheme.rawValue.uppercased()) · \(parsed.host):\(parsed.port)（仅作用于勾选了代理的模型）", "Parsed: \(parsed.scheme.rawValue.uppercased()) · \(parsed.host):\(parsed.port) (only models with proxy checked)"))
+                                        .font(.caption2).foregroundStyle(.secondary)
+                                } else {
+                                    Text(text("代理格式无效，示例：http://127.0.0.1:7890、socks5://127.0.0.1:7891 或直接填端口号 7890", "Invalid proxy format. Examples: http://127.0.0.1:7890, socks5://127.0.0.1:7891, or 7890"))
+                                        .font(.caption2).foregroundStyle(.orange)
+                                }
+                            }
+                        }
+                    }
+
+                    Toggle(text("主力模型通过本地代理访问（国外模型如 OpenAI / Claude / Gemini 可勾选）", "Route Primary model through local proxy"), isOn: $model.aiConfig.primaryUseProxy)
+                        .font(.system(size: 11.5))
+
                     LabeledContent(text("Commit 说明风格", "Commit Style")) {
                         Picker("", selection: $model.aiConfig.commitStyle) {
                             ForEach(AICommitStyle.allCases) { s in Text(s.title(model.language)).tag(s) }
@@ -112,35 +133,43 @@ struct AISettingsSection: View {
                             .font(.system(size: 11.5))
                     }
 
-                    DisclosureGroup(text("🟢 轻量模型（选填，用于 Commit / 总结 / 解释，留空回退主力）", "Fast Model (optional, fallback to Primary)"), isExpanded: $showFastSlot) {
-                        slotEditor(slot: $model.aiConfig.fastSlot, placeholder: "gpt-4o-mini / gemini-2.5-flash")
+                    LabeledContent(text("冲突合并 AI 偏好", "Conflict Merge AI Policy")) {
+                        Picker("", selection: $model.aiConfig.conflictMergePolicy) {
+                            ForEach(AIConflictMergePolicy.allCases) { policy in
+                                Text(policy.title(model.language)).tag(policy)
+                            }
+                        }.labelsHidden().frame(maxWidth: 340)
+                    }
+
+                    DisclosureGroup(text("🟢 轻量模型（选填，用于 Commit / 总结，留空回退主力）", "Fast Model (optional, fallback to Primary)"), isExpanded: $showFastSlot) {
+                        slotEditor(tier: .fast, slot: $model.aiConfig.fastSlot, placeholder: "gpt-4o-mini / gemini-2.5-flash")
                             .padding(.top, 6)
                     }
                     .font(.system(size: 11.5))
 
-                    DisclosureGroup(text("🟣 强推理模型（选填，用于冲突合并 / 疑难修复，留空回退主力）", "Reasoning Model (optional, fallback to Primary)"), isExpanded: $showReasoningSlot) {
-                        slotEditor(slot: $model.aiConfig.reasoningSlot, placeholder: "deepseek-reasoner / o3 / claude-opus")
+                    DisclosureGroup(text("🟣 强推理模型（选填，用于冲突分析 / 深度复审，留空回退主力）", "Reasoning Model (optional, fallback to Primary)"), isExpanded: $showReasoningSlot) {
+                        slotEditor(tier: .reasoning, slot: $model.aiConfig.reasoningSlot, placeholder: "deepseek-reasoner / o3 / claude-opus")
                             .padding(.top, 6)
                     }
                     .font(.system(size: 11.5))
 
                     HStack(spacing: 10) {
                         Button {
-                            testAIConnection()
+                            testAIConnection(tier: .primary)
                         } label: {
-                            if testing {
+                            if testingTier == .primary {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Text(text("测试主力模型连接", "Test Connection"))
+                                Text(text("测试主力模型连接", "Test Primary Connection"))
                             }
                         }
                         .controlSize(.small)
-                        .disabled(testing || !model.aiConfig.isConfigured)
+                        .disabled(testingTier != nil || !model.aiConfig.isConfigured)
 
-                        if let testStatus {
-                            Text(testStatus.message)
+                        if let status = tierTestStatus[.primary] {
+                            Text(status.message)
                                 .font(.caption)
-                                .foregroundStyle(testStatus.ok ? .green : .orange)
+                                .foregroundStyle(status.ok ? .green : .orange)
                                 .lineLimit(2)
                         }
                         Spacer()
@@ -267,8 +296,9 @@ struct AISettingsSection: View {
         }
     }
 
-    private func slotEditor(slot: Binding<AIModelSlot>, placeholder: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+    private func slotEditor(tier: AIModelTier, slot: Binding<AIModelSlot>, placeholder: String) -> some View {
+        let resolved = model.aiConfig.resolvedEndpoint(for: tier)
+        return VStack(alignment: .leading, spacing: 8) {
             LabeledContent(text("模型名称", "Model Name")) {
                 TextField(placeholder, text: slot.model)
                     .textFieldStyle(.roundedBorder)
@@ -293,6 +323,28 @@ struct AISettingsSection: View {
                         .font(.system(size: 11, design: .monospaced))
                 }
             }
+            Toggle(text("此模型通过本地代理访问", "Route this model through local proxy"), isOn: slot.useProxy)
+                .font(.system(size: 11))
+            HStack(spacing: 8) {
+                Button {
+                    testAIConnection(tier: tier)
+                } label: {
+                    if testingTier == tier {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Text(text("测试此模型连接", "Test This Model"))
+                    }
+                }
+                .controlSize(.small)
+                .disabled(testingTier != nil || !resolved.isConfigured)
+                if let status = tierTestStatus[tier] {
+                    Text(status.message)
+                        .font(.caption)
+                        .foregroundStyle(status.ok ? .green : .orange)
+                        .lineLimit(2)
+                }
+                Spacer()
+            }
         }
         .padding(10)
         .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -313,26 +365,28 @@ struct AISettingsSection: View {
         }
     }
 
-    private func testAIConnection() {
-        testing = true
-        testStatus = nil
+    private func testAIConnection(tier: AIModelTier) {
+        testingTier = tier
+        tierTestStatus[tier] = nil
         let cfg = model.aiConfig
+        let viaProxy = cfg.resolvedEndpoint(for: tier).proxy != nil
         Task {
             do {
                 let reply = try await AIClientService.complete(
                     system: "Reply with OK only.",
                     user: "Ping",
-                    tier: .primary,
+                    tier: tier,
                     config: cfg
                 )
                 await MainActor.run {
-                    testing = false
-                    testStatus = (true, text("连接成功：\(reply.prefix(40))", "Connected: \(reply.prefix(40))"))
+                    testingTier = nil
+                    let proxySuffix = viaProxy ? text("（已走代理）", " (via proxy)") : ""
+                    tierTestStatus[tier] = (true, text("连接成功\(proxySuffix)：\(reply.prefix(32))", "Connected\(proxySuffix): \(reply.prefix(32))"))
                 }
             } catch {
                 await MainActor.run {
-                    testing = false
-                    testStatus = (false, error.localizedDescription)
+                    testingTier = nil
+                    tierTestStatus[tier] = (false, error.localizedDescription)
                 }
             }
         }
@@ -363,45 +417,48 @@ struct AISettingsSection: View {
     }
 }
 
-// MARK: - 2. Pre-Commit AI Code Review Sheet (3 Repair Modes)
+// MARK: - 2. Pre-Commit AI Code Review Sheet (Audit + Handoff to External AI + Fresh Re-Review)
 
 struct AICodeReviewSheet: View {
     @ObservedObject var model: WorkbenchModel
     let projectPath: String
-    let diff: String
+    let paths: [String]
+    let initialDiff: String
     @Environment(\.dismiss) private var dismiss
 
+    @State private var currentDiff: String = ""
     @State private var loading = true
     @State private var error: String?
     @State private var issues: [AICodeReviewIssue] = []
     @State private var selectedIDs = Set<UUID>()
     @State private var copiedNotice = false
-    @State private var fixingIssueID: UUID?
-    @State private var fixProposal: AIFixProposal?
-    @State private var fixError: String?
     @State private var reviewTask: Task<Void, Never>?
-    @State private var fixTask: Task<Void, Never>?
 
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label(text("提交前 AI 代码快审", "Pre-Commit AI Code Review"), systemImage: "sparkles")
+                Label(text("提交前 AI 代码风险快审", "Pre-Commit AI Risk Review"), systemImage: "sparkles")
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
-                Button(text("用强推理重跑", "Rerun with Reasoning")) { runReview(tier: .reasoning) }
-                    .controlSize(.small)
-                    .disabled(loading)
+                Button(text("拉取最新改动复审", "Re-Review Latest Diff")) {
+                    refreshDiffAndReview(tier: .primary)
+                }
+                .controlSize(.small)
+                .disabled(loading)
+                Button(text("用强推理深度复审", "Deep Review (Reasoning)")) {
+                    refreshDiffAndReview(tier: .reasoning)
+                }
+                .controlSize(.small)
+                .disabled(loading)
                 Button(text("关闭", "Close")) { dismiss() }.keyboardShortcut(.cancelAction)
             }
 
-            if let fixProposal {
-                fixPreviewPanel(fixProposal)
-            } else if loading {
+            if loading {
                 VStack(spacing: 10) {
                     ProgressView()
-                    Text(text("正在审查本次代码改动…", "Reviewing your changes…")).font(.caption).foregroundStyle(.secondary)
+                    Text(text("正在审查本次代码改动风险…", "Reviewing your changes for risks…")).font(.caption).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 240)
             } else if let error {
@@ -413,13 +470,10 @@ struct AICodeReviewSheet: View {
             } else if issues.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "checkmark.seal.fill").font(.system(size: 28)).foregroundStyle(.green)
-                    Text(text("未发现明显隐患，可以放心提交", "No significant issues found. Safe to commit.")).font(.system(size: 13, weight: .medium))
+                    Text(text("未发现明显风险隐患，可以放心提交", "No significant risks found. Safe to commit.")).font(.system(size: 13, weight: .medium))
                 }
                 .frame(maxWidth: .infinity, minHeight: 220)
             } else {
-                if let fixError {
-                    Text(fixError).font(.caption).foregroundStyle(.orange)
-                }
                 ScrollView {
                     LazyVStack(spacing: 8) {
                         ForEach(issues) { issue in
@@ -434,12 +488,12 @@ struct AICodeReviewSheet: View {
             Divider()
 
             HStack(spacing: 10) {
-                Text(text("结果已同步到 MCP (get_latest_ai_findings)，Codex 可直接拉取修复", "Synced to MCP (get_latest_ai_findings) for Codex / Antigravity"))
+                Text(text("结果已同步到 MCP (get_latest_ai_findings)，改完后可点「拉取最新改动复审」确认清零", "Synced to MCP (get_latest_ai_findings). Click Re-Review Latest Diff after fixes."))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.tertiary)
                 Spacer()
-                if !issues.isEmpty && fixProposal == nil {
-                    Button(copiedNotice ? text("已复制修复指令", "Copied") : text("复制选中问题给外部 AI", "Copy Selected for External AI")) {
+                if !issues.isEmpty {
+                    Button(copiedNotice ? text("已复制修复指令", "Copied") : text("复制选中问题给外部 AI 去修改", "Copy Selected for External AI")) {
                         let chosen = issues.filter { selectedIDs.contains($0.id) }
                         let targets = chosen.isEmpty ? issues : chosen
                         let prompt = AIClientService.formatFindingsPrompt(
@@ -462,12 +516,14 @@ struct AICodeReviewSheet: View {
             }
         }
         .padding(18)
-        .frame(minWidth: 640, idealWidth: 720, minHeight: 380, idealHeight: 500)
-        .resizableSheet(minimumWidth: 600, minimumHeight: 360, language: model.language)
-        .task { runReview(tier: .primary) }
+        .frame(minWidth: 660, idealWidth: 740, minHeight: 380, idealHeight: 500)
+        .resizableSheet(minimumWidth: 620, minimumHeight: 360, language: model.language)
+        .task {
+            currentDiff = initialDiff
+            runReview(diff: initialDiff, tier: .primary)
+        }
         .onDisappear {
             reviewTask?.cancel()
-            fixTask?.cancel()
         }
     }
 
@@ -498,18 +554,6 @@ struct AICodeReviewSheet: View {
                     }
                     .buttonStyle(.link)
                     .font(.system(size: 11, design: .monospaced))
-
-                    Button {
-                        generateBuiltinFix(for: issue)
-                    } label: {
-                        if fixingIssueID == issue.id {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Label(text("内置 AI 修复", "Fix with AI"), systemImage: "wand.and.stars")
-                        }
-                    }
-                    .controlSize(.small)
-                    .disabled(fixingIssueID != nil)
                 }
             }
             if !issue.detail.isEmpty {
@@ -525,31 +569,31 @@ struct AICodeReviewSheet: View {
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
     }
 
-    private func fixPreviewPanel(_ proposal: AIFixProposal) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label(text("内置强推理模型修复预览", "AI Fix Preview") + " · \(proposal.relativePath)", systemImage: "wand.and.stars")
-                    .font(.system(size: 12.5, weight: .semibold))
-                Spacer()
-                Button(text("返回问题列表", "Back")) { fixProposal = nil }
-                    .controlSize(.small)
-                Button(text("确认应用修复（⌘Z 可撤回）", "Apply Fix (Undoable)")) {
-                    applyFixProposal(proposal)
+    private func refreshDiffAndReview(tier: AIModelTier) {
+        reviewTask?.cancel()
+        loading = true; error = nil
+        reviewTask = Task {
+            let fresh = await model.collectDiffForAI(paths: paths, projectPathOverride: projectPath)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                currentDiff = fresh
+                if fresh.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    issues = []
+                    selectedIDs = []
+                    if model.selectedProject?.path == projectPath {
+                        model.latestAIReviewIssues = []
+                    }
+                    loading = false
+                } else {
+                    runReview(diff: fresh, tier: tier)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
             }
-            Text(proposal.explanation).font(.system(size: 11.5)).foregroundStyle(.secondary)
-            CodePreview(file: proposal.filePath, content: proposal.fixedContent, search: "", appLanguage: model.language)
-                .frame(minHeight: 240, maxHeight: 360)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
         }
     }
 
-    private func runReview(tier: AIModelTier) {
+    private func runReview(diff: String, tier: AIModelTier) {
         reviewTask?.cancel()
-        loading = true; error = nil; fixError = nil; fixProposal = nil
+        loading = true; error = nil
         let cfg = model.aiConfig
         let lang = model.language
         reviewTask = Task {
@@ -580,73 +624,6 @@ struct AICodeReviewSheet: View {
         guard FileManager.default.fileExists(atPath: full) else { return }
         dismiss()
         model.openFileAtLine(full, line: issue.line ?? 1)
-    }
-
-    private func generateBuiltinFix(for issue: AICodeReviewIssue) {
-        guard !issue.file.isEmpty else { return }
-        let fullPath = issue.file.hasPrefix("/") ? issue.file : URL(fileURLWithPath: projectPath).appendingPathComponent(issue.file).path
-        // If this file is currently open with unsaved edits, feed the live buffer so we never clobber unsaved work.
-        let content: String
-        if model.selectedFile == fullPath && model.shouldUseInlineEditor && model.hasUnsavedEdits {
-            content = model.editorDraft
-        } else if let disk = try? String(contentsOfFile: fullPath, encoding: .utf8) {
-            content = disk
-        } else {
-            fixError = text("无法读取目标文件：\(issue.file)", "Cannot read file: \(issue.file)")
-            return
-        }
-        let revision = FileRevision.read(fullPath)
-        fixingIssueID = issue.id
-        fixError = nil
-        fixTask?.cancel()
-        let cfg = model.aiConfig
-        fixTask = Task {
-            do {
-                let res = try await AIClientService.generateFixForIssue(issue: issue, fileContent: content, config: cfg)
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    fixingIssueID = nil
-                    fixProposal = AIFixProposal(
-                        filePath: fullPath,
-                        relativePath: issue.file,
-                        originalContent: content,
-                        fixedContent: res.fixedContent,
-                        explanation: res.explanation,
-                        originalRevision: revision
-                    )
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                await MainActor.run {
-                    fixingIssueID = nil
-                    fixError = error.localizedDescription
-                }
-            }
-        }
-    }
-
-    private func applyFixProposal(_ proposal: AIFixProposal) {
-        // Safety guard: check disk revision before writing so we never clobber concurrent edits.
-        let currentRevision = FileRevision.read(proposal.filePath)
-        guard currentRevision == proposal.originalRevision else {
-            fixError = text("磁盘文件已被外部修改，已取消覆盖。请重新生成修复。", "File changed on disk; aborted overwrite. Please regenerate the fix.")
-            fixProposal = nil
-            return
-        }
-        if model.selectedFile == proposal.filePath && model.shouldUseInlineEditor {
-            model.pendingExternalReplace = EditorUndoableReplace(file: proposal.filePath, newText: proposal.fixedContent)
-        } else {
-            do {
-                try FileManagementService.writeText(proposal.fixedContent, to: proposal.filePath)
-            } catch {
-                fixError = error.localizedDescription
-                return
-            }
-            Task { await PreviewCache.shared.invalidate(path: proposal.filePath) }
-            model.openFilePath(proposal.filePath)
-        }
-        fixProposal = nil
-        dismiss()
     }
 }
 
@@ -735,113 +712,7 @@ struct AIRunLogDiagnosisSheet: View {
     }
 }
 
-// MARK: - 4. Editor Selection AI Assistant Sheet (Explain / Find Bugs / Undoable Refactor)
-
-struct AISelectionAssistSheet: View {
-    @ObservedObject var model: WorkbenchModel
-    let filePath: String
-    let fullContent: String
-    @Environment(\.dismiss) private var dismiss
-
-    @State private var task: AISelectionTask = .explain
-    @State private var customInstruction = ""
-    @State private var useReasoning = false
-    @State private var loading = false
-    @State private var result = ""
-    @State private var error: String?
-
-    private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Label(text("AI 代码助手", "AI Code Assistant"), systemImage: "sparkles")
-                    .font(.system(size: 14, weight: .semibold))
-                Text(URL(fileURLWithPath: filePath).lastPathComponent)
-                    .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary)
-                Spacer()
-                Button(text("关闭", "Close")) { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-
-            HStack(spacing: 8) {
-                Picker("", selection: $task) {
-                    ForEach(AISelectionTask.allCases) { t in Text(t.title(model.language)).tag(t) }
-                }.pickerStyle(.segmented).labelsHidden().frame(width: 270)
-                Toggle(text("使用强推理模型", "Reasoning"), isOn: $useReasoning).font(.system(size: 11.5))
-                Spacer()
-                Button(text("运行", "Run")) { runAssist() }
-                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(loading)
-            }
-
-            if task == .refactor {
-                TextField(text("输入改写要求（如：提取公共函数、补全错误处理）…", "Refactor instruction…"), text: $customInstruction)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12))
-                    .onSubmit { runAssist() }
-            }
-
-            if loading {
-                VStack(spacing: 8) { ProgressView(); Text(text("AI 思考中…", "Thinking…")).font(.caption).foregroundStyle(.secondary) }
-                    .frame(maxWidth: .infinity, minHeight: 220)
-            } else if let error {
-                Text(error).font(.system(size: 12)).foregroundStyle(.orange)
-            } else if !result.isEmpty {
-                ScrollView {
-                    Text(result)
-                        .font(.system(size: 12, design: task == .refactor ? .monospaced : .default))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .padding(10)
-                }
-                .frame(minHeight: 220, maxHeight: 360)
-                .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
-            } else {
-                Text(text("选择模式后点击「运行」，将针对当前文件内容进行分析或轻量改写。", "Choose a mode and click Run.")).font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 160, alignment: .center)
-            }
-
-            if task == .refactor && !result.isEmpty && model.shouldUseInlineEditor && model.selectedFile == filePath {
-                Divider()
-                HStack {
-                    Spacer()
-                    Button(text("应用改写到编辑器（⌘Z 可撤回）", "Apply to Editor (Undoable)")) {
-                        model.pendingExternalReplace = EditorUndoableReplace(file: filePath, newText: result)
-                        dismiss()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-            }
-        }
-        .padding(18)
-        .frame(minWidth: 600, idealWidth: 680, minHeight: 380, idealHeight: 480)
-        .resizableSheet(minimumWidth: 560, minimumHeight: 340, language: model.language)
-    }
-
-    private func runAssist() {
-        loading = true; error = nil
-        let cfg = model.aiConfig
-        let tier: AIModelTier? = useReasoning ? .reasoning : nil
-        Task {
-            do {
-                let res = try await AIClientService.assistSelection(
-                    file: URL(fileURLWithPath: filePath).lastPathComponent,
-                    code: fullContent,
-                    task: task,
-                    customInstruction: customInstruction,
-                    tier: tier,
-                    config: cfg
-                )
-                await MainActor.run { result = res; loading = false }
-            } catch {
-                await MainActor.run { self.error = error.localizedDescription; loading = false }
-            }
-        }
-    }
-}
-
-// MARK: - 5. Git Commits AI Summary Sheet (Changelog / PR / Daily Report)
+// MARK: - 4. Git Commits AI Summary Sheet (Changelog / PR / Daily Report)
 
 struct AIGitSummarySheet: View {
     @ObservedObject var model: WorkbenchModel

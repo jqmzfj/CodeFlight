@@ -195,7 +195,6 @@ final class WorkbenchModel: ObservableObject {
     @Published var aiReviewRequest: AICodeReviewRequest?
     @Published var aiDiagnosisRequest: AIRunDiagnosisRequest?
     @Published var aiSummaryRequest: AIGitSummaryRequest?
-    @Published var showAISelectionAssist = false
     let mcpServer = CodeFlightMCPServer()
     @Published var pushRejectedContext: GitPushRejectedContext?
     @Published var pendingPushAfterConflict: GitPushRejectedContext?
@@ -1762,24 +1761,24 @@ final class WorkbenchModel: ObservableObject {
         mcpServer.apply(config: aiConfig)
     }
 
-    func collectDiffForAI(paths: [String]) async -> String {
-        guard let project = selectedProject else { return "" }
+    func collectDiffForAI(paths: [String], projectPathOverride: String? = nil) async -> String {
+        guard let projectPath = projectPathOverride ?? selectedProject?.path else { return "" }
         let targetPaths = paths.filter { !$0.isEmpty }
         if targetPaths.isEmpty {
-            let res = await CommandRunner.run(command: "git --no-pager diff HEAD", cwd: project.path, outputLimit: 256 * 1024)
+            let res = await CommandRunner.run(command: "git --no-pager diff HEAD", cwd: projectPath, outputLimit: 256 * 1024)
             return res.output
         }
         let quoted = targetPaths.map(Shell.quote).joined(separator: " ")
-        let hasHead = await CommandRunner.run(command: "git rev-parse --verify --quiet HEAD", cwd: project.path).status == 0
+        let hasHead = await CommandRunner.run(command: "git rev-parse --verify --quiet HEAD", cwd: projectPath).status == 0
         let cmd = hasHead ? "git --no-pager diff HEAD -- \(quoted)" : "git --no-pager diff -- \(quoted)"
-        let res = await CommandRunner.run(command: cmd, cwd: project.path, outputLimit: 256 * 1024)
+        let res = await CommandRunner.run(command: cmd, cwd: projectPath, outputLimit: 256 * 1024)
         if !res.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return res.output
         }
         // Fallback for brand-new untracked files
         var combined = ""
         for rel in targetPaths.prefix(10) {
-            let url = URL(fileURLWithPath: project.path).appendingPathComponent(rel)
+            let url = URL(fileURLWithPath: projectPath).appendingPathComponent(rel)
             if let text = try? String(contentsOf: url, encoding: .utf8) {
                 combined += "diff --git a/\(rel) b/\(rel)\n+++ b/\(rel)\n\(String(text.prefix(4000)))\n"
             }
@@ -1840,7 +1839,7 @@ final class WorkbenchModel: ObservableObject {
                 if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     errorMessage = Copy.t("当前勾选的文件没有可供审查的代码差异。", "No text diff to review.", language: language)
                 } else {
-                    aiReviewRequest = AICodeReviewRequest(projectPath: projectPath, diff: diff)
+                    aiReviewRequest = AICodeReviewRequest(projectPath: projectPath, paths: paths, diff: diff)
                 }
             }
         }
@@ -3625,9 +3624,6 @@ struct WorkbenchCommands: Commands {
                 .disabled(model.selectedProjectID == nil)
         }
         CommandMenu(Copy.t("编辑器", "Editor", language: model.language)) {
-            Button(Copy.t("AI 代码助手…", "AI Code Assistant…", language: model.language)) { model.showAISelectionAssist = true }
-                .keyboardShortcut("a", modifiers: [.command, .shift]).disabled(!model.shouldUseInlineEditor)
-            Divider()
             Button(Copy.t("查找并替换…", "Find and Replace…", language: model.language)) { model.openReplaceRequest = UUID() }
                 .keyboardShortcut("f", modifiers: [.command, .option]).disabled(!model.shouldUseInlineEditor)
             Button(Copy.t("跳转行号…", "Go to Line…", language: model.language)) { model.showGoToLineSheet = true }

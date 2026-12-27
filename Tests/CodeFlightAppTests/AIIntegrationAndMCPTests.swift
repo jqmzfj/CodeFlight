@@ -269,46 +269,130 @@ final class AIIntegrationAndMCPTests: XCTestCase {
         XCTAssertTrue(text.contains("open_push_dialog"))
     }
 
-    func testLargeFileSafetyBlocksTruncatedAIFixAndRefactor() async {
+    func testProxyParserAndPerTierProxyOptInWithLoopbackBypass() throws {
+        // 1. Proxy parser variants
+        let httpProxy = AIProxyParser.parse("http://127.0.0.1:7890")
+        XCTAssertEqual(httpProxy?.scheme, .http)
+        XCTAssertEqual(httpProxy?.host, "127.0.0.1")
+        XCTAssertEqual(httpProxy?.port, 7890)
+
+        let socksProxy = AIProxyParser.parse("socks5://127.0.0.1:7891")
+        XCTAssertEqual(socksProxy?.scheme, .socks5)
+        XCTAssertEqual(socksProxy?.port, 7891)
+
+        let hostPortOnly = AIProxyParser.parse("127.0.0.1:7890")
+        XCTAssertEqual(hostPortOnly?.scheme, .http)
+        XCTAssertEqual(hostPortOnly?.port, 7890)
+
+        let barePort = AIProxyParser.parse("7890")
+        XCTAssertEqual(barePort?.scheme, .http)
+        XCTAssertEqual(barePort?.host, "127.0.0.1")
+        XCTAssertEqual(barePort?.port, 7890)
+
+        let authProxy = AIProxyParser.parse("http://alice:secret123@127.0.0.1:8080")
+        XCTAssertEqual(authProxy?.username, "alice")
+        XCTAssertEqual(authProxy?.password, "secret123")
+
+        XCTAssertNil(AIProxyParser.parse("ftp://127.0.0.1:21"))
+        XCTAssertNil(AIProxyParser.parse("not-a-proxy"))
+
+        // 2. Per-tier opt-in: Primary direct (DeepSeek) + Reasoning proxied (Claude) + Fast local Ollama auto-bypass
         var cfg = AIConfiguration()
-        cfg.baseURL = "https://api.openai.com/v1"
-        cfg.apiKey = "sk-test-large-file-guard"
-        cfg.primaryModel = "gpt-4.1"
+        cfg.proxyURL = "socks5://127.0.0.1:7891"
+        cfg.provider = .openAICompatible
+        cfg.baseURL = "https://api.deepseek.com/v1"
+        cfg.apiKey = "sk-deepseek"
+        cfg.primaryModel = "deepseek-chat"
+        cfg.primaryUseProxy = false
 
-        let hugeFixContent = String(repeating: "a", count: 24_001)
-        let issue = AICodeReviewIssue(severity: .high, file: "Big.swift", line: 10, title: "Bug", detail: "Fix")
-        do {
-            _ = try await AIClientService.generateFixForIssue(issue: issue, fileContent: hugeFixContent, config: cfg)
-            XCTFail("Expected fileTooLarge error for > 24,000 char AI fix")
-        } catch let error as AIClientError {
-            if case .fileTooLarge(let limit) = error {
-                XCTAssertEqual(limit, 24_000)
-            } else {
-                XCTFail("Unexpected AIClientError: \(error)")
-            }
-        } catch {
-            XCTFail("Unexpected error: \(error)")
-        }
+        cfg.reasoningSlot = AIModelSlot(
+            reusePrimaryEndpoint: false,
+            provider: .anthropic,
+            baseURL: "https://api.anthropic.com/v1",
+            apiKey: "sk-ant-123",
+            model: "claude-sonnet-4-20250514",
+            useProxy: true
+        )
 
-        let hugeRefactorContent = String(repeating: "b", count: 12_001)
-        do {
-            _ = try await AIClientService.assistSelection(
-                file: "Big.swift",
-                code: hugeRefactorContent,
-                task: .refactor,
-                customInstruction: "clean up",
-                config: cfg
-            )
-            XCTFail("Expected fileTooLarge error for > 12,000 char refactor")
-        } catch let error as AIClientError {
-            if case .fileTooLarge(let limit) = error {
-                XCTAssertEqual(limit, 12_000)
-            } else {
-                XCTFail("Unexpected AIClientError: \(error)")
-            }
-        } catch {
-            XCTFail("Unexpected error: \(error)")
-        }
+        cfg.fastSlot = AIModelSlot(
+            reusePrimaryEndpoint: false,
+            provider: .openAICompatible,
+            baseURL: "http://127.0.0.1:11434/v1",
+            apiKey: "",
+            model: "qwen2.5-coder:7b",
+            useProxy: true // even if checked, loopback target must bypass proxy
+        )
+
+        XCTAssertNil(cfg.resolvedEndpoint(for: .primary).proxy)
+        XCTAssertEqual(cfg.resolvedEndpoint(for: .reasoning).proxy?.scheme, .socks5)
+        XCTAssertEqual(cfg.resolvedEndpoint(for: .reasoning).proxy?.port, 7891)
+        XCTAssertNil(cfg.resolvedEndpoint(for: .fast).proxy, "Loopback target (Ollama) must always bypass proxy")
+
+        // 3. CFNetwork proxy dictionary generation
+        let httpDict = AIClientService.proxyDictionary(for: httpProxy!)
+        XCTAssertEqual(httpDict[kCFNetworkProxiesHTTPEnable as String] as? Int, 1)
+        XCTAssertEqual(httpDict[kCFNetworkProxiesHTTPSPort as String] as? Int, 7890)
+        let socksDict = AIClientService.proxyDictionary(for: socksProxy!)
+        XCTAssertEqual(socksDict[kCFNetworkProxiesSOCKSEnable as String] as? Int, 1)
+        XCTAssertEqual(socksDict[kCFNetworkProxiesSOCKSPort as String] as? Int, 7891)
+
+        // 4. Proxy URL with credentials is encrypted on disk
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("codeflight-proxy-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = AIConfigurationStore(fileURL: tempDir.appendingPathComponent("ai-config.json"))
+        cfg.proxyURL = "http://user:SuperSecretProxyPass@127.0.0.1:7890"
+        XCTAssertTrue(store.save(cfg))
+        let rawOnDisk = try String(contentsOf: store.fileURL, encoding: .utf8)
+        XCTAssertFalse(rawOnDisk.contains("SuperSecretProxyPass"))
+        XCTAssertEqual(store.load().proxyURL, cfg.proxyURL)
+    }
+
+    func testConflictSuggestionConfidenceParsingAndFailSafeHumanIntervention() {
+        // 1. High-confidence mechanical conflict
+        let mechanicalJSON = """
+        {"oursIntent":"Add OSLog import","theirsIntent":"Add CryptoKit import","conflictType":"mechanical","needsHumanDecision":false,"reason":"Two independent imports","mergedCode":"import OSLog\\nimport CryptoKit"}
+        """
+        let mech = AIClientService.parseConflictSuggestion(mechanicalJSON)
+        XCTAssertEqual(mech.conflictType, .mechanical)
+        XCTAssertFalse(mech.needsHumanDecision)
+        XCTAssertTrue(mech.canAutoApply)
+
+        // 2. Business conflict forces human decision
+        let businessJSON = """
+        {"oursIntent":"Discount 10%","theirsIntent":"Discount 20%","conflictType":"business","needsHumanDecision":true,"reason":"Pricing rule divergence","mergedCode":""}
+        """
+        let biz = AIClientService.parseConflictSuggestion(businessJSON)
+        XCTAssertEqual(biz.conflictType, .business)
+        XCTAssertTrue(biz.needsHumanDecision)
+        XCTAssertFalse(biz.canAutoApply)
+
+        // 3. Fail-safe: even if model claims needsHumanDecision=false, conflict markers or business type must block auto-apply
+        let leakyJSON = """
+        {"oursIntent":"A","theirsIntent":"B","conflictType":"mechanical","needsHumanDecision":false,"reason":"ok","mergedCode":"<<<<<<< HEAD\\nfoo\\n=======\\nbar\\n>>>>>>> main"}
+        """
+        let leaky = AIClientService.parseConflictSuggestion(leakyJSON)
+        XCTAssertTrue(leaky.needsHumanDecision)
+        XCTAssertFalse(leaky.canAutoApply)
+
+        // 4. Unstructured fallback forces human review
+        let unstructured = AIClientService.parseConflictSuggestion("just some code")
+        XCTAssertTrue(unstructured.needsHumanDecision)
+        XCTAssertFalse(unstructured.canAutoApply)
+
+        // 5. External AI handoff prompt contains key context
+        let handoff = AIClientService.formatConflictForExternalAI(
+            projectPath: "/tmp/demo",
+            file: "Pricing.swift",
+            base: "let discount = 0.05",
+            ours: "let discount = 0.10",
+            theirs: "let discount = 0.20",
+            suggestion: biz,
+            language: .chinese
+        )
+        XCTAssertTrue(handoff.contains("Pricing.swift"))
+        XCTAssertTrue(handoff.contains("Pricing rule divergence"))
+        XCTAssertTrue(handoff.contains("let discount = 0.10"))
+        XCTAssertTrue(handoff.contains("let discount = 0.20"))
     }
 
     func testGeminiUsesHeaderNotQueryKeyAndInvalidURLIsRejected() throws {

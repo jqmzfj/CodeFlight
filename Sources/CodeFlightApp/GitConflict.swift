@@ -201,6 +201,8 @@ struct GitConflictEditor: View {
     @State private var aiSuggestionBlockIndex: Int?
     @State private var aiSuggestionSourceSnapshot: String?
     @State private var aiSuggestionTask: Task<Void, Never>?
+    @State private var aiAutoAppliedNotice = false
+    @State private var aiCopiedConflict = false
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
     private var change: GitChange { GitChange(path: document.file, state: "UU") }
     private var displayedBlock: GitConflictBlock? {
@@ -452,6 +454,8 @@ struct GitConflictEditor: View {
         aiSuggesting = true
         aiSuggestError = nil
         aiSuggestion = nil
+        aiAutoAppliedNotice = false
+        aiCopiedConflict = false
         aiSuggestionBlockIndex = blockIndex
         aiSuggestionSourceSnapshot = document.result
         showAISuggestionPopover = true
@@ -473,6 +477,20 @@ struct GitConflictEditor: View {
                     guard aiSuggestionBlockIndex == capturedBlockIndex, aiSuggestionSourceSnapshot == capturedSnapshot else { return }
                     aiSuggesting = false
                     aiSuggestion = suggestion
+                    // In Smart Assist mode, auto-apply ONLY high-confidence mechanical merges
+                    // into the in-memory center result buffer (undoable, never auto-saved/staged).
+                    if cfg.conflictMergePolicy == .smartAssist,
+                       suggestion.canAutoApply,
+                       !model.isGitBusy,
+                       let activeBlock = currentBlock,
+                       parsedResult == document.result {
+                        var updated = document.result
+                        let replacement = suggestion.mergedCode.hasSuffix("\n") ? suggestion.mergedCode : (suggestion.mergedCode + "\n")
+                        updated.replaceSubrange(activeBlock.range, with: replacement)
+                        lastChoice = (document.result, updated)
+                        document.result = updated
+                        aiAutoAppliedNotice = true
+                    }
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -487,7 +505,7 @@ struct GitConflictEditor: View {
     private var aiConflictSuggestionPopover: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label(text("AI 冲突合并建议（强推理）", "AI Conflict Merge Suggestion"), systemImage: "sparkles")
+                Label(text("AI 冲突分析（强推理）", "AI Conflict Analysis"), systemImage: "sparkles")
                     .font(.system(size: 12.5, weight: .semibold))
                 Spacer()
                 Button(text("关闭", "Close")) { showAISuggestionPopover = false }
@@ -496,51 +514,138 @@ struct GitConflictEditor: View {
             if aiSuggesting {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text(text("正在分析本地与远程改动意图…", "Analyzing both sides…")).font(.caption).foregroundStyle(.secondary)
+                    Text(text("正在分析本地与远程改动意图及是否存在业务分歧…", "Analyzing both sides & checking for business conflicts…")).font(.caption).foregroundStyle(.secondary)
                 }.frame(maxWidth: .infinity, minHeight: 80)
             } else if let aiSuggestError {
                 Text(aiSuggestError).font(.caption).foregroundStyle(.orange)
             } else if let s = aiSuggestion {
+                HStack(spacing: 6) {
+                    if aiAutoAppliedNotice {
+                        Label(text("已自动合并机械冲突（未保存，可随时撤销）", "Auto-merged mechanical conflict (unsaved & undoable)"), systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.green)
+                    } else if s.needsHumanDecision {
+                        Label(text("涉及业务分歧或把握不足 · 请人工拍板", "Business conflict / uncertain · Human decision required"), systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.orange)
+                    } else {
+                        Label(text("高把握非业务冲突 · 可安全采纳", "High-confidence mechanical conflict"), systemImage: "checkmark.shield.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.green)
+                    }
+                }
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background((s.needsHumanDecision ? Color.orange : Color.green).opacity(0.10), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
                 if !s.oursIntent.isEmpty {
                     Text(text("本地意图：", "Local: ") + s.oursIntent).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
                 if !s.theirsIntent.isEmpty {
                     Text(text("远程意图：", "Remote: ") + s.theirsIntent).font(.system(size: 11)).foregroundStyle(.secondary)
                 }
-                ScrollView {
-                    Text(s.mergedCode)
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .padding(8)
+                if !s.reason.isEmpty {
+                    Text(text("判断依据：", "Reason: ") + s.reason).font(.system(size: 11)).foregroundStyle(.primary)
                 }
-                .frame(maxHeight: 180)
-                .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
-
-                HStack {
-                    Spacer()
-                    Button(text("采纳到中间合并结果", "Apply to Center Result")) {
-                        guard !model.isGitBusy,
-                              let block = currentBlock,
-                              parsedResult == document.result,
-                              aiSuggestionBlockIndex == blockIndex,
-                              aiSuggestionSourceSnapshot == document.result else { return }
-                        var updated = document.result
-                        let replacement = s.mergedCode.hasSuffix("\n") ? s.mergedCode : (s.mergedCode + "\n")
-                        updated.replaceSubrange(block.range, with: replacement)
-                        lastChoice = (document.result, updated)
-                        document.result = updated
-                        showAISuggestionPopover = false
+                if !s.mergedCode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    ScrollView {
+                        Text(s.mergedCode)
+                            .font(.system(size: 11.5, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                            .padding(8)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(model.isGitBusy || currentBlock == nil || aiSuggestionBlockIndex != blockIndex || aiSuggestionSourceSnapshot != document.result || GitService.containsConflictMarkers(s.mergedCode))
+                    .frame(maxHeight: 160)
+                    .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
+                }
+
+                Divider()
+
+                if aiAutoAppliedNotice {
+                    HStack {
+                        if let lastChoice, lastChoice.after == document.result {
+                            Button(text("撤销本次自动合并", "Undo Auto-Merge")) {
+                                document.result = lastChoice.before
+                                self.lastChoice = nil
+                                aiAutoAppliedNotice = false
+                            }
+                            .controlSize(.small)
+                        }
+                        Spacer()
+                        Button(text("好的", "Done")) { showAISuggestionPopover = false }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 6) {
+                            Button(text("采用本地", "Use Local")) {
+                                choose(.ours)
+                                showAISuggestionPopover = false
+                            }.controlSize(.small).disabled(model.isGitBusy || currentBlock == nil)
+
+                            Button(text("采用远程", "Use Remote")) {
+                                choose(.theirs)
+                                showAISuggestionPopover = false
+                            }.controlSize(.small).disabled(model.isGitBusy || currentBlock == nil)
+
+                            Menu(text("保留两侧", "Keep Both")) {
+                                Button(text("先本地，再远程", "Local then Remote")) { choose(.oursThenTheirs); showAISuggestionPopover = false }
+                                Button(text("先远程，再本地", "Remote then Local")) { choose(.theirsThenOurs); showAISuggestionPopover = false }
+                            }
+                            .menuStyle(.borderlessButton)
+                            .fixedSize()
+                            .disabled(model.isGitBusy || currentBlock == nil)
+
+                            Spacer()
+
+                            if let block = currentBlock {
+                                Button(aiCopiedConflict ? text("已复制", "Copied") : text("复制给外部 AI", "Copy for External AI")) {
+                                    let prompt = AIClientService.formatConflictForExternalAI(
+                                        projectPath: document.projectPath,
+                                        file: document.file,
+                                        base: block.base,
+                                        ours: block.ours,
+                                        theirs: block.theirs,
+                                        suggestion: s,
+                                        language: model.language
+                                    )
+                                    let pb = NSPasteboard.general
+                                    pb.clearContents()
+                                    pb.setString(prompt, forType: .string)
+                                    aiCopiedConflict = true
+                                }
+                                .controlSize(.small)
+                            }
+                        }
+
+                        if !s.needsHumanDecision && s.canAutoApply {
+                            HStack {
+                                Spacer()
+                                Button(text("采纳 AI 合并建议到中间结果", "Apply AI Merge to Center")) {
+                                    guard !model.isGitBusy,
+                                          let block = currentBlock,
+                                          parsedResult == document.result,
+                                          aiSuggestionBlockIndex == blockIndex,
+                                          aiSuggestionSourceSnapshot == document.result else { return }
+                                    var updated = document.result
+                                    let replacement = s.mergedCode.hasSuffix("\n") ? s.mergedCode : (s.mergedCode + "\n")
+                                    updated.replaceSubrange(block.range, with: replacement)
+                                    lastChoice = (document.result, updated)
+                                    document.result = updated
+                                    showAISuggestionPopover = false
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .disabled(model.isGitBusy || currentBlock == nil || aiSuggestionBlockIndex != blockIndex || aiSuggestionSourceSnapshot != document.result)
+                            }
+                        }
+                    }
                 }
             }
         }
         .padding(14)
-        .frame(width: 460)
+        .frame(width: 500)
     }
 
     private func applyFullVersion(_ content: String?) {
