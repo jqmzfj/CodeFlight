@@ -210,7 +210,7 @@ final class CodeFlightMCPServer: ObservableObject {
                 "result": [
                     "protocolVersion": "2024-11-05",
                     "capabilities": ["tools": ["listChanged": false]],
-                    "serverInfo": ["name": "CodeFlight", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.7.4"],
+                    "serverInfo": ["name": "CodeFlight", "version": Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.8.0"],
                     "instructions": "CodeFlight local MCP server. Prefer list_running_tasks and get_run_logs to inspect already-running services instead of spawning duplicate servers. Call get_latest_ai_findings to pull issues scanned by CodeFlight's built-in AI. Note: Sensitive or state-changing actions invoked through CodeFlight MCP (such as open_push_dialog and local Git write operations) display a confirmation dialog in CodeFlight waiting for user approval; if the user denies, respect the decision immediately and do NOT retry."
                 ]
             ])

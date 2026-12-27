@@ -87,7 +87,16 @@ extension GitService {
         ]
         guard signals.contains(where: { lower.contains($0) }) else { return false }
         // Do not treat auth/hook/permission failures as a mergeable remote-ahead rejection.
-        let nonMergeable = ["pre-receive hook declined", "hook declined", "permission denied", "authentication failed", "could not read username", "403"]
+        let nonMergeable = [
+            "pre-receive hook declined",
+            "hook declined",
+            "permission denied",
+            "authentication failed",
+            "could not read username",
+            "returned error: 403",
+            "http 403",
+            "error: 403"
+        ]
         return !nonMergeable.contains(where: { lower.contains($0) })
     }
 
@@ -101,8 +110,12 @@ extension GitService {
             "permission denied (publickey",
             "http basic: access denied",
             "invalid username or token",
-            "401",
-            "403"
+            "returned error: 401",
+            "http 401",
+            "error: 401",
+            "returned error: 403",
+            "http 403",
+            "error: 403"
         ]
         return signals.contains(where: { lower.contains($0) })
     }
