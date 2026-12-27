@@ -28,6 +28,8 @@ final class CodeFlightMCPServer: ObservableObject {
         self.model = model
     }
 
+    private var lastSyncedSkillPort: Int?
+
     func apply(config: AIConfiguration) {
         authToken = config.mcpAuthToken
         allowLocalGit = config.mcpAllowLocalGit
@@ -37,8 +39,13 @@ final class CodeFlightMCPServer: ObservableObject {
             stop()
             return
         }
-        // Automatically sync ~/.agents/skills/codeflight/SKILL.md whenever MCP is enabled.
-        _ = CodeFlightSkillInstaller.installSkill(port: config.mcpPort)
+        // Only sync ~/.agents/skills/codeflight/SKILL.md when MCP starts or port changes
+        // (avoids redundant disk writes while typing unrelated AI settings).
+        if lastSyncedSkillPort != config.mcpPort || !FileManager.default.fileExists(atPath: CodeFlightSkillInstaller.defaultSkillURL.path) {
+            if CodeFlightSkillInstaller.installSkill(port: config.mcpPort) {
+                lastSyncedSkillPort = config.mcpPort
+            }
+        }
         if isRunning && activePort == config.mcpPort {
             return
         }

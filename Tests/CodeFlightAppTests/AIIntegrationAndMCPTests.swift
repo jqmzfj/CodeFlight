@@ -201,4 +201,71 @@ final class AIIntegrationAndMCPTests: XCTestCase {
         XCTAssertNotNil(promptedTitle)
         XCTAssertEqual(commitRes["isError"] as? Bool, true)
     }
+
+    func testReasoningModelsOmitTemperatureParameterInOpenAIRequests() throws {
+        let reasoningEndpoint = ResolvedAIModelEndpoint(
+            provider: .openAICompatible,
+            baseURL: "https://api.openai.com/v1",
+            apiKey: "sk-test",
+            model: "o3-mini"
+        )
+        let req = try AIClientService.buildRequest(system: "sys", user: "hi", endpoint: reasoningEndpoint)
+        let body = try XCTUnwrap(req.httpBody)
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        XCTAssertNil(json["temperature"], "o3/reasoner models must not send temperature")
+
+        let standardEndpoint = ResolvedAIModelEndpoint(
+            provider: .openAICompatible,
+            baseURL: "https://api.deepseek.com/v1",
+            apiKey: "sk-test",
+            model: "deepseek-chat"
+        )
+        let stdReq = try AIClientService.buildRequest(system: "sys", user: "hi", endpoint: standardEndpoint)
+        let stdJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(stdReq.httpBody)) as? [String: Any])
+        XCTAssertNotNil(stdJSON["temperature"])
+    }
+
+    @MainActor
+    func testLiveLoopbackTCPMCPServerEnforcesBearerAuthAndServesHealthAndTools() async throws {
+        let model = WorkbenchModel(restoringSession: false)
+        let server = model.mcpServer
+        defer { server.stop() }
+
+        let port = Int.random(in: 49200...59200)
+        var cfg = AIConfiguration()
+        cfg.mcpEnabled = true
+        cfg.mcpPort = port
+        cfg.mcpAuthToken = "test-bearer-token-xyz"
+        server.apply(config: cfg)
+
+        // Wait for NWListener to become ready
+        for _ in 0..<40 where !server.isRunning {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(server.isRunning, "MCP loopback TCP listener should start cleanly: \(server.lastError ?? "")")
+
+        // 1. GET /health succeeds without token
+        let (healthData, healthResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/health")!)
+        XCTAssertEqual((healthResp as? HTTPURLResponse)?.statusCode, 200)
+        XCTAssertTrue(String(data: healthData, encoding: .utf8)?.contains("CodeFlight-MCP") == true)
+
+        // 2. POST /mcp without Bearer token is rejected with 401
+        var unauthReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/mcp")!)
+        unauthReq.httpMethod = "POST"
+        unauthReq.httpBody = Data(#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#.utf8)
+        let (_, unauthResp) = try await URLSession.shared.data(for: unauthReq)
+        XCTAssertEqual((unauthResp as? HTTPURLResponse)?.statusCode, 401)
+
+        // 3. POST /mcp with valid Bearer token returns 200 JSON-RPC tools/list
+        var authReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/mcp")!)
+        authReq.httpMethod = "POST"
+        authReq.setValue("Bearer test-bearer-token-xyz", forHTTPHeaderField: "Authorization")
+        authReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        authReq.httpBody = Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.utf8)
+        let (authData, authResp) = try await URLSession.shared.data(for: authReq)
+        XCTAssertEqual((authResp as? HTTPURLResponse)?.statusCode, 200)
+        let text = String(data: authData, encoding: .utf8) ?? ""
+        XCTAssertTrue(text.contains("get_latest_ai_findings"))
+        XCTAssertTrue(text.contains("open_push_dialog"))
+    }
 }

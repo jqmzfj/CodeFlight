@@ -128,6 +128,13 @@ enum AIClientService {
         return kept.joined(separator: "\n")
     }
 
+    private static let sharedSession: URLSession = {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 75
+        cfg.timeoutIntervalForResource = 150
+        return URLSession(configuration: cfg)
+    }()
+
     static func complete(
         system: String,
         user: String,
@@ -138,11 +145,7 @@ enum AIClientService {
         guard endpoint.isConfigured else { throw AIClientError.notConfigured }
         let safeUser = GitDiagnosticRedactor.redact(user)
         let request = try buildRequest(system: system, user: safeUser, endpoint: endpoint)
-        let sessionConfig = URLSessionConfiguration.ephemeral
-        sessionConfig.timeoutIntervalForRequest = 75
-        sessionConfig.timeoutIntervalForResource = 150
-        let session = URLSession(configuration: sessionConfig)
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await sharedSession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw AIClientError.emptyResponse }
         guard (200...299).contains(http.statusCode) else {
             let body = GitDiagnosticRedactor.redact(String(data: data, encoding: .utf8) ?? "")
@@ -170,14 +173,19 @@ enum AIClientService {
             if !apiKey.isEmpty {
                 req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
             }
-            let payload: [String: Any] = [
+            var payload: [String: Any] = [
                 "model": model,
-                "temperature": 0.2,
                 "messages": [
                     ["role": "system", "content": system],
                     ["role": "user", "content": user]
                 ]
             ]
+            // OpenAI o1/o3/o4 and reasoner models reject explicit temperature parameters.
+            let lowerModel = model.lowercased()
+            let isReasoningModel = lowerModel.hasPrefix("o1") || lowerModel.hasPrefix("o3") || lowerModel.hasPrefix("o4") || lowerModel.contains("reasoner")
+            if !isReasoningModel {
+                payload["temperature"] = 0.2
+            }
             req.httpBody = try JSONSerialization.data(withJSONObject: payload)
             return req
 

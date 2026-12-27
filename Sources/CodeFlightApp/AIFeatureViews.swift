@@ -28,6 +28,7 @@ struct AISettingsSection: View {
     @State private var showFastSlot = false
     @State private var showReasoningSlot = false
     @State private var portText = ""
+    @State private var saveDebounceTask: Task<Void, Never>?
 
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
 
@@ -250,7 +251,18 @@ struct AISettingsSection: View {
             }
         }
         .onAppear { portText = String(model.aiConfig.mcpPort) }
-        .onChange(of: model.aiConfig) { _ in model.saveAIConfiguration() }
+        .onChange(of: model.aiConfig) { _ in
+            saveDebounceTask?.cancel()
+            saveDebounceTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                guard !Task.isCancelled else { return }
+                model.saveAIConfiguration()
+            }
+        }
+        .onDisappear {
+            saveDebounceTask?.cancel()
+            model.saveAIConfiguration()
+        }
     }
 
     private func slotEditor(slot: Binding<AIModelSlot>, placeholder: String) -> some View {
@@ -607,6 +619,7 @@ struct AICodeReviewSheet: View {
                 fixError = error.localizedDescription
                 return
             }
+            Task { await PreviewCache.shared.invalidate(path: proposal.filePath) }
             model.openFilePath(proposal.filePath)
         }
         fixProposal = nil
