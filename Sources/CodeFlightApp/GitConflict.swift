@@ -194,6 +194,10 @@ struct GitConflictEditor: View {
     @State private var parsedHasMarkers = false
     @State private var blockIndex = 0
     @State private var lastChoice: (before: String, after: String)?
+    @State private var aiSuggesting = false
+    @State private var aiSuggestion: AIConflictSuggestion?
+    @State private var aiSuggestError: String?
+    @State private var showAISuggestionPopover = false
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
     private var change: GitChange { GitChange(path: document.file, state: "UU") }
     private var displayedBlock: GitConflictBlock? {
@@ -330,6 +334,20 @@ struct GitConflictEditor: View {
                             }
                             .menuStyle(.borderlessButton)
                             .fixedSize()
+
+                            Button {
+                                requestAIConflictSuggestion()
+                            } label: {
+                                if aiSuggesting {
+                                    ProgressView().controlSize(.mini).scaleEffect(0.75)
+                                } else {
+                                    Label(text("AI 建议合并", "AI Merge"), systemImage: "sparkles")
+                                }
+                            }
+                            .disabled(aiSuggesting || currentBlock == nil)
+                            .popover(isPresented: $showAISuggestionPopover, arrowEdge: .bottom) {
+                                aiConflictSuggestionPopover
+                            }
                         } else if !resultHasMarkers, !document.deleteResult {
                             Label(text("所有冲突标记已清除，请检查中间结果后点击「应用并标记解决」", "All conflict markers cleared; review Result and click Apply & Resolve"), systemImage: "checkmark.circle.fill")
                                 .font(.system(size: 11))
@@ -418,6 +436,96 @@ struct GitConflictEditor: View {
         lastChoice = (document.result, updated)
         document.result = updated
         showBase = false
+    }
+
+    private func requestAIConflictSuggestion() {
+        guard let block = currentBlock else { return }
+        guard model.aiConfig.isConfigured else {
+            model.showSettings = true
+            model.errorMessage = text("请先在设置中配置 AI 模型。", "Configure an AI model in Settings first.")
+            return
+        }
+        aiSuggesting = true
+        aiSuggestError = nil
+        aiSuggestion = nil
+        showAISuggestionPopover = true
+        let cfg = model.aiConfig
+        let file = document.file
+        Task {
+            do {
+                let suggestion = try await AIClientService.suggestConflictMerge(
+                    file: file,
+                    base: block.base,
+                    ours: block.ours,
+                    theirs: block.theirs,
+                    config: cfg
+                )
+                await MainActor.run {
+                    aiSuggesting = false
+                    aiSuggestion = suggestion
+                }
+            } catch {
+                await MainActor.run {
+                    aiSuggesting = false
+                    aiSuggestError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private var aiConflictSuggestionPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label(text("AI 冲突合并建议（强推理）", "AI Conflict Merge Suggestion"), systemImage: "sparkles")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer()
+                Button(text("关闭", "Close")) { showAISuggestionPopover = false }
+                    .buttonStyle(.borderless).font(.system(size: 11))
+            }
+            if aiSuggesting {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(text("正在分析本地与远程改动意图…", "Analyzing both sides…")).font(.caption).foregroundStyle(.secondary)
+                }.frame(maxWidth: .infinity, minHeight: 80)
+            } else if let aiSuggestError {
+                Text(aiSuggestError).font(.caption).foregroundStyle(.orange)
+            } else if let s = aiSuggestion {
+                if !s.oursIntent.isEmpty {
+                    Text(text("本地意图：", "Local: ") + s.oursIntent).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                if !s.theirsIntent.isEmpty {
+                    Text(text("远程意图：", "Remote: ") + s.theirsIntent).font(.system(size: 11)).foregroundStyle(.secondary)
+                }
+                ScrollView {
+                    Text(s.mergedCode)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                        .padding(8)
+                }
+                .frame(maxHeight: 180)
+                .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
+
+                HStack {
+                    Spacer()
+                    Button(text("采纳到中间合并结果", "Apply to Center Result")) {
+                        guard let block = currentBlock, parsedResult == document.result else { return }
+                        var updated = document.result
+                        let replacement = s.mergedCode.hasSuffix("\n") ? s.mergedCode : (s.mergedCode + "\n")
+                        updated.replaceSubrange(block.range, with: replacement)
+                        lastChoice = (document.result, updated)
+                        document.result = updated
+                        showAISuggestionPopover = false
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(currentBlock == nil || GitService.containsConflictMarkers(s.mergedCode))
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 460)
     }
 
     private func applyFullVersion(_ content: String?) {

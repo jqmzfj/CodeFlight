@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard CommandRunner.hasRunningCommands || model?.terminals.hasSessions == true else { return .terminateNow }
         isTerminating = true
         CommandRunner.stopAll()
+        model?.mcpServer.stop()
         model?.terminals.closeAll()
         // Keep the run loop alive through process-group escalation so a child
         // ignoring TERM cannot outlive the application after Quit.
@@ -186,6 +187,16 @@ final class WorkbenchModel: ObservableObject {
     @Published var showGoToLineSheet = false
     @Published var openReplaceRequest = UUID()
     @Published var pendingLineTarget: EditorLineTarget?
+    @Published var pendingExternalReplace: EditorUndoableReplace?
+    @Published var aiConfig: AIConfiguration = AIConfigurationStore.shared.load()
+    @Published var isGeneratingCommitMessage = false
+    @Published var latestAIReviewIssues: [AICodeReviewIssue] = []
+    @Published var latestAIDiagnosis: String?
+    @Published var aiReviewRequest: AICodeReviewRequest?
+    @Published var aiDiagnosisRequest: AIRunDiagnosisRequest?
+    @Published var aiSummaryRequest: AIGitSummaryRequest?
+    @Published var showAISelectionAssist = false
+    let mcpServer = CodeFlightMCPServer()
     @Published var pushRejectedContext: GitPushRejectedContext?
     @Published var pendingPushAfterConflict: GitPushRejectedContext?
     @Published var gitOperationState: GitOperationState?
@@ -242,7 +253,11 @@ final class WorkbenchModel: ObservableObject {
     private var autoStartedProjects = Set<UUID>()
 
     init(restoringSession: Bool = true) {
-        if !restoringSession { projects = []; selectedProjectID = nil; return }
+        if !restoringSession {
+            projects = []; selectedProjectID = nil
+            mcpServer.attach(model: self)
+            return
+        }
         let defaults = UserDefaults.standard
         if let raw = defaults.string(forKey: "appLanguage"), let value = AppLanguage(rawValue: raw) { language = value }
         if let raw = defaults.string(forKey: "appTheme"), let value = AppTheme(rawValue: raw) { theme = value }
@@ -262,6 +277,8 @@ final class WorkbenchModel: ObservableObject {
         }
         let selectedPath = defaults.string(forKey: "selectedProjectPath")
         selectedProjectID = projects.first(where: { $0.path == selectedPath })?.id ?? projects.first?.id
+        mcpServer.attach(model: self)
+        mcpServer.apply(config: aiConfig)
         if let project = selectedProject { restoreRunSelection(for: project); Task { await refreshProject(project) } }
     }
 
@@ -1738,6 +1755,103 @@ final class WorkbenchModel: ObservableObject {
     func openFile(_ item: FileItem) {
         guard !item.isDirectory else { return }
         openFilePath(item.path)
+    }
+
+    func saveAIConfiguration() {
+        _ = AIConfigurationStore.shared.save(aiConfig)
+        mcpServer.apply(config: aiConfig)
+    }
+
+    func collectDiffForAI(paths: [String]) async -> String {
+        guard let project = selectedProject else { return "" }
+        let targetPaths = paths.filter { !$0.isEmpty }
+        if targetPaths.isEmpty {
+            let res = await CommandRunner.run(command: "git --no-pager diff HEAD", cwd: project.path, outputLimit: 256 * 1024)
+            return res.output
+        }
+        let quoted = targetPaths.map(Shell.quote).joined(separator: " ")
+        let hasHead = await CommandRunner.run(command: "git rev-parse --verify --quiet HEAD", cwd: project.path).status == 0
+        let cmd = hasHead ? "git --no-pager diff HEAD -- \(quoted)" : "git --no-pager diff -- \(quoted)"
+        let res = await CommandRunner.run(command: cmd, cwd: project.path, outputLimit: 256 * 1024)
+        if !res.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return res.output
+        }
+        // Fallback for brand-new untracked files
+        var combined = ""
+        for rel in targetPaths.prefix(10) {
+            let url = URL(fileURLWithPath: project.path).appendingPathComponent(rel)
+            if let text = try? String(contentsOf: url, encoding: .utf8) {
+                combined += "diff --git a/\(rel) b/\(rel)\n+++ b/\(rel)\n\(String(text.prefix(4000)))\n"
+            }
+        }
+        return combined
+    }
+
+    func generateAICommitMessage(for paths: [String]) {
+        guard !isGeneratingCommitMessage, let project = selectedProject else { return }
+        guard aiConfig.isConfigured else {
+            showSettings = true
+            errorMessage = Copy.t("请先在设置中配置 AI 主力模型。", "Please configure a Primary AI model in Settings first.", language: language)
+            return
+        }
+        isGeneratingCommitMessage = true
+        let cfg = aiConfig
+        let lang = language
+        let projectPath = project.path
+        Task {
+            let diff = await collectDiffForAI(paths: paths)
+            guard !diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                await MainActor.run {
+                    isGeneratingCommitMessage = false
+                    errorMessage = Copy.t("当前勾选的文件没有可供生成提交说明的文本差异。", "No text diff found in checked files.", language: lang)
+                }
+                return
+            }
+            do {
+                let message = try await AIClientService.generateCommitMessage(diff: diff, config: cfg, language: lang)
+                await MainActor.run {
+                    isGeneratingCommitMessage = false
+                    if selectedProject?.path == projectPath {
+                        commitMessage = message
+                        commitDrafts[projectPath] = message
+                    }
+                }
+            } catch {
+                await MainActor.run {
+                    isGeneratingCommitMessage = false
+                    errorMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func startAICodeReview(for paths: [String]) {
+        guard aiConfig.isConfigured else {
+            showSettings = true
+            errorMessage = Copy.t("请先在设置中配置 AI 主力模型。", "Please configure a Primary AI model in Settings first.", language: language)
+            return
+        }
+        Task {
+            let diff = await collectDiffForAI(paths: paths)
+            await MainActor.run {
+                if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    errorMessage = Copy.t("当前勾选的文件没有可供审查的代码差异。", "No text diff to review.", language: language)
+                } else {
+                    aiReviewRequest = AICodeReviewRequest(diff: diff)
+                }
+            }
+        }
+    }
+
+    func startAIGitSummary(title: String, commits: [GitCommit]) {
+        guard aiConfig.isConfigured else {
+            showSettings = true
+            errorMessage = Copy.t("请先在设置中配置 AI 主力模型。", "Please configure a Primary AI model in Settings first.", language: language)
+            return
+        }
+        let text = commits.prefix(60).map { "- [\(String($0.hash.prefix(7)))] \($0.subject) (\($0.author), \($0.date))" }.joined(separator: "\n")
+        guard !text.isEmpty else { return }
+        aiSummaryRequest = AIGitSummaryRequest(title: title, commitsText: text)
     }
 
     func openFileAtLine(_ path: String, line: Int, column: Int? = nil) {
@@ -3508,6 +3622,9 @@ struct WorkbenchCommands: Commands {
                 .disabled(model.selectedProjectID == nil)
         }
         CommandMenu(Copy.t("编辑器", "Editor", language: model.language)) {
+            Button(Copy.t("AI 代码助手…", "AI Code Assistant…", language: model.language)) { model.showAISelectionAssist = true }
+                .keyboardShortcut("a", modifiers: [.command, .shift]).disabled(!model.shouldUseInlineEditor)
+            Divider()
             Button(Copy.t("查找并替换…", "Find and Replace…", language: model.language)) { model.openReplaceRequest = UUID() }
                 .keyboardShortcut("f", modifiers: [.command, .option]).disabled(!model.shouldUseInlineEditor)
             Button(Copy.t("跳转行号…", "Go to Line…", language: model.language)) { model.showGoToLineSheet = true }

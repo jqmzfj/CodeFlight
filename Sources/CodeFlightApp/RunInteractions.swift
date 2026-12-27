@@ -263,6 +263,17 @@ struct ProcessTool: View {
                             Text(task.statusText(model.language) + " · " + "\(Int((task.endedAt ?? context.date).timeIntervalSince(task.startedAt)))s")
                                 .font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary).lineLimit(1)
                         }
+                        Button {
+                            guard model.aiConfig.isConfigured else {
+                                model.showSettings = true
+                                model.errorMessage = text("请先在设置中配置 AI 模型。", "Configure an AI model in Settings first.")
+                                return
+                            }
+                            model.aiDiagnosisRequest = AIRunDiagnosisRequest(command: task.command, output: task.output)
+                        } label: { Image(systemName: "sparkles").font(.system(size: 10.5)) }
+                            .buttonStyle(WorkbenchIconButtonStyle())
+                            .disabled(task.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .help(text("AI 诊断运行日志报错", "Diagnose Run Log with AI"))
                         Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(task.output, forType: .string) } label: { Image(systemName: "doc.on.doc").font(.system(size: 10.5)) }
                             .buttonStyle(WorkbenchIconButtonStyle()).help(text("复制日志", "Copy log"))
                         Button { model.clearTaskOutput(task.id) } label: { Image(systemName: "trash").font(.system(size: 10.5)) }

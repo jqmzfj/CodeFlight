@@ -110,12 +110,33 @@ final class WorkbenchTerminals: ObservableObject {
         let id = session.id
         session.close { [weak self] in self?.retiring.removeValue(forKey: id) }
     }
-    func add(project: Project) {
+    func add(project: Project, initialCommand: String? = nil, titleOverride: String? = nil) {
         let number = nextNumber[project.id, default: 0] + 1
         nextNumber[project.id] = number
         let session = WorkbenchTerminalSession(path: project.path, number: number)
+        if let titleOverride, !titleOverride.isEmpty { session.title = titleOverride }
         sessions[project.id, default: []].append(session)
         selection[project.id] = session.id
+        if let initialCommand, !initialCommand.isEmpty {
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 350_000_000)
+                session.view.send(txt: initialCommand + "\n")
+            }
+        }
+    }
+
+    static func installedAICLIs() -> [(name: String, command: String)] {
+        let candidates: [(String, String)] = [
+            ("Codex CLI", "codex"),
+            ("Claude Code", "claude"),
+            ("Gemini CLI", "gemini")
+        ]
+        let searchPaths = ["/opt/homebrew/bin", "/usr/local/bin", "\(FileManager.default.homeDirectoryForCurrentUser.path)/.local/bin", "/usr/bin"]
+        return candidates.filter { _, cmd in
+            searchPaths.contains { dir in
+                FileManager.default.isExecutableFile(atPath: "\(dir)/\(cmd)")
+            }
+        }
     }
     func close(_ session: WorkbenchTerminalSession, project: Project, language: AppLanguage) {
         if session.hasRunningCommands {
@@ -249,13 +270,30 @@ struct TerminalTool: View {
                         }
                     }
                 }
-                Button { if let project = model.selectedProject { terminals.add(project: project) } } label: {
+                Menu {
+                    Button(Copy.t("新建默认终端", "New Terminal", language: model.language)) {
+                        if let project = model.selectedProject { terminals.add(project: project) }
+                    }
+                    let aiCLIs = WorkbenchTerminals.installedAICLIs()
+                    if !aiCLIs.isEmpty {
+                        Divider()
+                        ForEach(aiCLIs, id: \.command) { cli in
+                            Button(Copy.t("启动 \(cli.name)", "Launch \(cli.name)", language: model.language)) {
+                                if let project = model.selectedProject {
+                                    terminals.add(project: project, initialCommand: cli.command, titleOverride: cli.name)
+                                }
+                            }
+                        }
+                    }
+                } label: {
                     Image(systemName: "plus").font(.system(size: 11))
                 }
-                .buttonStyle(WorkbenchIconButtonStyle())
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
                 .disabled(model.selectedProjectID == nil)
-                .padding(.horizontal, 4)
-                .help(Copy.t("新建终端", "New Terminal", language: model.language))
+                .padding(.horizontal, 6)
+                .help(Copy.t("新建终端 / 启动 AI CLI", "New Terminal / Launch AI CLI", language: model.language))
                 Button(action: onHide) {
                     Image(systemName: "xmark").font(.system(size: 10))
                 }

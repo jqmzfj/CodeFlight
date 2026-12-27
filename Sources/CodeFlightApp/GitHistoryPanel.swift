@@ -506,6 +506,18 @@ struct GitHistoryPanel: View {
                     HStack {
                         Text(text("已加载 \(commits.count) 个提交", "\(commits.count) commits loaded")).font(.caption2).foregroundStyle(.secondary)
                         Spacer()
+                        if !commits.isEmpty {
+                            Button {
+                                model.startAIGitSummary(
+                                    title: "\(model.selectedProject?.name ?? "") (\(model.gitBranch))",
+                                    commits: commits
+                                )
+                            } label: {
+                                Label(text("AI 总结提交", "AI Summary"), systemImage: "sparkles")
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption2)
+                        }
                         if loadingMore { ProgressView().controlSize(.mini) }
                         else if failure != nil {
                             Button(requiresRefresh ? text("刷新历史", "Refresh history") : text("重试", "Retry")) {

@@ -1,0 +1,449 @@
+import Foundation
+
+struct AICodeReviewIssue: Identifiable, Equatable, Sendable {
+    enum Severity: String, Sendable {
+        case high, medium, low
+
+        func badge(_ language: AppLanguage) -> String {
+            switch self {
+            case .high: return Copy.t("高危", "High", language: language)
+            case .medium: return Copy.t("建议", "Medium", language: language)
+            case .low: return Copy.t("提示", "Low", language: language)
+            }
+        }
+    }
+    let id = UUID()
+    let severity: Severity
+    let file: String
+    let line: Int?
+    let title: String
+    let detail: String
+}
+
+struct AIConflictSuggestion: Equatable, Sendable {
+    let oursIntent: String
+    let theirsIntent: String
+    let mergedCode: String
+}
+
+struct AIFixProposal: Equatable, Sendable {
+    let filePath: String
+    let relativePath: String
+    let originalContent: String
+    let fixedContent: String
+    let explanation: String
+    let originalRevision: FileRevision?
+}
+
+enum AISelectionTask: String, CaseIterable, Identifiable, Sendable {
+    case explain
+    case findBugs
+    case refactor
+
+    var id: String { rawValue }
+    func title(_ language: AppLanguage) -> String {
+        switch self {
+        case .explain: return Copy.t("解释代码", "Explain", language: language)
+        case .findBugs: return Copy.t("排查隐患", "Find Bugs", language: language)
+        case .refactor: return Copy.t("轻量改写", "Refactor", language: language)
+        }
+    }
+}
+
+enum AISummaryKind: String, CaseIterable, Identifiable, Sendable {
+    case changelog
+    case prDescription
+    case dailyReport
+
+    var id: String { rawValue }
+    func title(_ language: AppLanguage) -> String {
+        switch self {
+        case .changelog: return Copy.t("发版说明 (Changelog)", "Release Changelog", language: language)
+        case .prDescription: return Copy.t("PR / 合并描述", "PR Description", language: language)
+        case .dailyReport: return Copy.t("工作汇报 / 日报", "Work Summary", language: language)
+        }
+    }
+}
+
+enum AIClientError: LocalizedError {
+    case notConfigured
+    case invalidURL
+    case httpError(Int, String)
+    case emptyResponse
+
+    var errorDescription: String? {
+        switch self {
+        case .notConfigured:
+            return "请先在「设置 → AI」中配置主力模型接口地址与 API Key。"
+        case .invalidURL:
+            return "AI 接口地址格式无效，请检查 Base URL。"
+        case .httpError(let status, let body):
+            return "AI 接口请求失败（HTTP \(status)）：\(body.prefix(300))"
+        case .emptyResponse:
+            return "AI 返回内容为空，请稍后重试。"
+        }
+    }
+}
+
+/// Zero-dependency native Swift `URLSession` AI client supporting 3-tier routing
+/// (Fast / Primary / Reasoning), OpenAI-compatible / Anthropic Claude / Gemini APIs,
+/// lockfile diff filtering, and outbound secret redaction.
+enum AIClientService {
+    private static let ignoredDiffBasenames: Set<String> = [
+        "pnpm-lock.yaml", "package-lock.json", "yarn.lock", "go.sum",
+        "composer.lock", "Cargo.lock", "Podfile.lock", "Package.resolved"
+    ]
+
+    /// Strips lockfiles and minified bundles from unified Git diffs to save tokens
+    /// and prevent real business logic changes from being truncated.
+    static func filterNoisyDiff(_ diff: String) -> String {
+        guard diff.contains("diff --git ") else { return diff }
+        var kept: [String] = []
+        var current: [String] = []
+        var skipCurrent = false
+
+        func flush() {
+            if !skipCurrent && !current.isEmpty {
+                kept.append(current.joined(separator: "\n"))
+            }
+            current.removeAll(keepingCapacity: true)
+        }
+
+        for rawLine in diff.components(separatedBy: "\n") {
+            if rawLine.hasPrefix("diff --git ") {
+                flush()
+                let parts = rawLine.split(separator: " ")
+                let bPath = parts.count >= 4 ? String(parts[3].dropFirst(2)) : rawLine
+                let filename = URL(fileURLWithPath: bPath).lastPathComponent
+                skipCurrent = ignoredDiffBasenames.contains(filename)
+                    || filename.hasSuffix(".min.js")
+                    || filename.hasSuffix(".min.css")
+                    || filename.hasSuffix(".map")
+            }
+            if !skipCurrent {
+                current.append(rawLine)
+            }
+        }
+        flush()
+        return kept.joined(separator: "\n")
+    }
+
+    static func complete(
+        system: String,
+        user: String,
+        tier: AIModelTier,
+        config: AIConfiguration
+    ) async throws -> String {
+        let endpoint = config.resolvedEndpoint(for: tier)
+        guard endpoint.isConfigured else { throw AIClientError.notConfigured }
+        let safeUser = GitDiagnosticRedactor.redact(user)
+        let request = try buildRequest(system: system, user: safeUser, endpoint: endpoint)
+        let sessionConfig = URLSessionConfiguration.ephemeral
+        sessionConfig.timeoutIntervalForRequest = 75
+        sessionConfig.timeoutIntervalForResource = 150
+        let session = URLSession(configuration: sessionConfig)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw AIClientError.emptyResponse }
+        guard (200...299).contains(http.statusCode) else {
+            let body = GitDiagnosticRedactor.redact(String(data: data, encoding: .utf8) ?? "")
+            throw AIClientError.httpError(http.statusCode, body)
+        }
+        guard let text = parseResponseText(data: data, provider: endpoint.provider),
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw AIClientError.emptyResponse
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func buildRequest(system: String, user: String, endpoint: ResolvedAIModelEndpoint) throws -> URLRequest {
+        let base = endpoint.baseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let apiKey = endpoint.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = endpoint.model
+
+        switch endpoint.provider {
+        case .openAICompatible:
+            let urlStr = base.hasSuffix("/chat/completions") ? base : "\(base)/chat/completions"
+            guard let url = URL(string: urlStr) else { throw AIClientError.invalidURL }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if !apiKey.isEmpty {
+                req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            }
+            let payload: [String: Any] = [
+                "model": model,
+                "temperature": 0.2,
+                "messages": [
+                    ["role": "system", "content": system],
+                    ["role": "user", "content": user]
+                ]
+            ]
+            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            return req
+
+        case .anthropic:
+            let urlStr = base.hasSuffix("/messages") ? base : "\(base)/messages"
+            guard let url = URL(string: urlStr) else { throw AIClientError.invalidURL }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(apiKey, forHTTPHeaderField: "x-api-key")
+            req.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
+            let payload: [String: Any] = [
+                "model": model,
+                "max_tokens": 4096,
+                "temperature": 0.2,
+                "system": system,
+                "messages": [
+                    ["role": "user", "content": user]
+                ]
+            ]
+            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            return req
+
+        case .gemini:
+            let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
+            let urlStr = "\(base)/models/\(encodedModel):generateContent?key=\(apiKey)"
+            guard let url = URL(string: urlStr) else { throw AIClientError.invalidURL }
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            let payload: [String: Any] = [
+                "systemInstruction": ["parts": [["text": system]]],
+                "contents": [["role": "user", "parts": [["text": user]]]],
+                "generationConfig": ["temperature": 0.2]
+            ]
+            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+            return req
+        }
+    }
+
+    static func parseResponseText(data: Data, provider: AIProviderKind) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        switch provider {
+        case .openAICompatible:
+            guard let choices = json["choices"] as? [[String: Any]],
+                  let first = choices.first,
+                  let message = first["message"] as? [String: Any],
+                  let content = message["content"] as? String else { return nil }
+            return content
+        case .anthropic:
+            guard let content = json["content"] as? [[String: Any]] else { return nil }
+            let parts = content.compactMap { $0["text"] as? String }
+            return parts.isEmpty ? nil : parts.joined(separator: "\n")
+        case .gemini:
+            guard let candidates = json["candidates"] as? [[String: Any]],
+                  let first = candidates.first,
+                  let content = first["content"] as? [String: Any],
+                  let parts = content["parts"] as? [[String: Any]] else { return nil }
+            let texts = parts.compactMap { $0["text"] as? String }
+            return texts.isEmpty ? nil : texts.joined(separator: "\n")
+        }
+    }
+
+    // MARK: - Domain Prompts & Parsers (Auto-routed across Fast / Primary / Reasoning)
+
+    static func generateCommitMessage(diff: String, config: AIConfiguration, language: AppLanguage) async throws -> String {
+        let filtered = filterNoisyDiff(diff)
+        let clipped = String((filtered.isEmpty ? diff : filtered).prefix(18_000))
+        let styleInstruction: String
+        switch config.commitStyle {
+        case .chineseConcise:
+            styleInstruction = "请输出一条简洁准确的中文 Git 提交说明（不超过 60 字），不加引号、不加 Markdown 代码块、不加多余解释。"
+        case .conventional:
+            styleInstruction = "Output a concise Conventional Commit message (e.g. feat(scope): summary or fix: summary). Return ONLY the commit message without markdown fences or quotes."
+        case .custom:
+            let custom = config.customCommitPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+            styleInstruction = custom.isEmpty ? "输出简洁准确的 Git 提交说明，仅返回提交说明正文。" : custom
+        }
+        let system = "你是一位资深软件工程师，负责根据 Git diff 生成精准的提交说明。\(styleInstruction)"
+        let raw = try await complete(system: system, user: "以下是本次待提交的代码变更 Diff：\n\n\(clipped)", tier: .fast, config: config)
+        return stripCodeFence(raw)
+    }
+
+    static func reviewPreCommitDiff(diff: String, tier: AIModelTier = .primary, config: AIConfiguration, language: AppLanguage) async throws -> [AICodeReviewIssue] {
+        let filtered = filterNoisyDiff(diff)
+        let clipped = String((filtered.isEmpty ? diff : filtered).prefix(24_000))
+        let system = """
+        你是一位严谨的高级代码审查专家。请审查用户提供的 Git Diff，只报告真正值得关注的隐患：
+        1. 明显 Bug、空指针/越界、竞态、资源泄漏
+        2. 安全风险（硬编码密钥、SQL/命令注入、权限绕过）
+        3. 遗留调试代码（console.log / dd / print / 测试地址）或误删重要逻辑
+        请严格输出 JSON 数组（不要输出 JSON 之外的多余说明），每项格式：
+        [{"severity":"high|medium|low","file":"相对路径","line":行号或null,"title":"一句话问题标题","detail":"简明原因与修改建议"}]
+        如果没有发现问题，返回 []。
+        """
+        let raw = try await complete(system: system, user: clipped, tier: tier, config: config)
+        return parseReviewIssues(raw)
+    }
+
+    static func parseReviewIssues(_ raw: String) -> [AICodeReviewIssue] {
+        let cleaned = extractJSONArray(from: raw)
+        guard let data = cleaned.data(using: .utf8),
+              let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else {
+            let fallback = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if fallback.isEmpty || fallback == "[]" { return [] }
+            return [AICodeReviewIssue(severity: .low, file: "", line: nil, title: "AI 审查意见", detail: fallback)]
+        }
+        return array.compactMap { item in
+            guard let title = item["title"] as? String, !title.isEmpty else { return nil }
+            let sevRaw = (item["severity"] as? String)?.lowercased() ?? "low"
+            let severity = AICodeReviewIssue.Severity(rawValue: sevRaw) ?? .low
+            let file = (item["file"] as? String) ?? ""
+            let line = item["line"] as? Int
+            let detail = (item["detail"] as? String) ?? ""
+            return AICodeReviewIssue(severity: severity, file: file, line: line, title: title, detail: detail)
+        }
+    }
+
+    /// Built-in Mode 1 Fix: uses Reasoning (strong) model to generate a complete fixed file
+    /// for preview and user-confirmed application (never writes directly to disk!).
+    static func generateFixForIssue(
+        issue: AICodeReviewIssue,
+        fileContent: String,
+        config: AIConfiguration
+    ) async throws -> (fixedContent: String, explanation: String) {
+        let system = """
+        你是一位资深全栈工程师。请针对指定问题最小化修复下面的文件内容，不要破坏无关代码和原有格式。
+        请严格返回 JSON 对象：
+        {"explanation":"一句话说明修复方式","fixedContent":"修复后的完整文件内容"}
+        """
+        let user = """
+        文件：\(issue.file)\(issue.line.map { " (第 \($0) 行附近)" } ?? "")
+        问题：\(issue.title)
+        详情：\(issue.detail)
+
+        --- 当前文件完整内容 ---
+        \(String(fileContent.prefix(24_000)))
+        """
+        let raw = try await complete(system: system, user: user, tier: .reasoning, config: config)
+        let cleaned = extractJSONObject(from: raw)
+        if let data = cleaned.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let fixed = obj["fixedContent"] as? String, !fixed.isEmpty {
+            return (fixed, (obj["explanation"] as? String) ?? issue.title)
+        }
+        return (stripCodeFence(raw), issue.title)
+    }
+
+    static func suggestConflictMerge(
+        file: String,
+        base: String?,
+        ours: String,
+        theirs: String,
+        config: AIConfiguration
+    ) async throws -> AIConflictSuggestion {
+        let system = """
+        你是一位资深 Git 冲突合并专家。请分析以下冲突块的本地版本（Ours）、远程版本（Theirs）与共同祖先（Base，如有），
+        严格返回 JSON 对象（不要多余说明）：
+        {"oursIntent":"一句话说明本地修改意图","theirsIntent":"一句话说明远程修改意图","mergedCode":"合并后的最终代码，绝不能包含 <<<<<<< ======= >>>>>>> 冲突标记"}
+        """
+        var prompt = "文件：\(file)\n"
+        if let base, !base.isEmpty { prompt += "\n--- 共同祖先 (Base) ---\n\(String(base.prefix(6000)))\n" }
+        prompt += "\n--- 本地版本 (Ours) ---\n\(String(ours.prefix(8000)))\n"
+        prompt += "\n--- 远程版本 (Theirs) ---\n\(String(theirs.prefix(8000)))\n"
+        let raw = try await complete(system: system, user: prompt, tier: .reasoning, config: config)
+        return parseConflictSuggestion(raw)
+    }
+
+    static func parseConflictSuggestion(_ raw: String) -> AIConflictSuggestion {
+        let cleaned = extractJSONObject(from: raw)
+        if let data = cleaned.data(using: .utf8),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let merged = obj["mergedCode"] as? String {
+            return AIConflictSuggestion(
+                oursIntent: (obj["oursIntent"] as? String) ?? "",
+                theirsIntent: (obj["theirsIntent"] as? String) ?? "",
+                mergedCode: merged
+            )
+        }
+        return AIConflictSuggestion(oursIntent: "", theirsIntent: "", mergedCode: stripCodeFence(raw))
+    }
+
+    static func diagnoseRunLog(command: String, output: String, tier: AIModelTier = .primary, config: AIConfiguration) async throws -> String {
+        let tail = String(output.suffix(10_000))
+        let system = "你是一位全栈排障专家（熟悉 React/Vue/Node/Go/PHP/Java）。请根据运行命令和日志输出，用简洁中文给出：1) 核心报错原因；2) 具体排查与修复步骤。"
+        let user = "运行命令：\(command)\n\n运行日志末尾：\n\(tail)"
+        return try await complete(system: system, user: user, tier: tier, config: config)
+    }
+
+    static func assistSelection(
+        file: String,
+        code: String,
+        task: AISelectionTask,
+        customInstruction: String,
+        tier: AIModelTier? = nil,
+        config: AIConfiguration
+    ) async throws -> String {
+        let clipped = String(code.prefix(12_000))
+        switch task {
+        case .explain:
+            let system = "你是资深代码阅读助手。请用清晰简洁的中文解释这段代码的职责、核心逻辑和关键细节。"
+            return try await complete(system: system, user: "文件：\(file)\n\n```\n\(clipped)\n```", tier: tier ?? .fast, config: config)
+        case .findBugs:
+            let system = "你是资深代码审计专家。请指出这段代码中可能存在的 Bug、边界问题、性能隐患或安全风险，并给出简明修复方案。"
+            return try await complete(system: system, user: "文件：\(file)\n\n```\n\(clipped)\n```", tier: tier ?? .primary, config: config)
+        case .refactor:
+            let extra = customInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
+            let system = "你是资深代码重构专家。请根据要求改写代码。只返回改写后的完整代码片段，不要加解释文字。\(extra.isEmpty ? "" : "用户要求：\(extra)")"
+            let raw = try await complete(system: system, user: "文件：\(file)\n\n```\n\(clipped)\n```", tier: tier ?? .primary, config: config)
+            return stripCodeFence(raw)
+        }
+    }
+
+    static func summarizeCommits(title: String, commitsText: String, kind: AISummaryKind, config: AIConfiguration) async throws -> String {
+        let clipped = String(commitsText.prefix(16_000))
+        let role: String
+        switch kind {
+        case .changelog:
+            role = "请根据以下 Git 提交记录整理一份清晰、面向发版的中文 Changelog（按「新增 / 优化 / 修复」分类）。"
+        case .prDescription:
+            role = "请根据以下 Git 提交记录生成一份规范的 PR / 合并请求说明（包含：变更背景、主要改动点、测试建议）。"
+        case .dailyReport:
+            role = "请根据以下 Git 提交记录总结一份精炼的中文工作汇报/日报条目，突出产出与业务价值。"
+        }
+        return try await complete(system: role, user: "范围：\(title)\n\n\(clipped)", tier: .fast, config: config)
+    }
+
+    /// Formats selected findings into a crisp, structured repair prompt for Mode 2 (Copy to Codex / Antigravity).
+    static func formatFindingsPrompt(projectPath: String, issues: [AICodeReviewIssue], language: AppLanguage) -> String {
+        var lines: [String] = []
+        lines.append(Copy.t("请帮我修复以下在 CodeFlight 代码审查中发现的问题（项目路径：\(projectPath)）：", "Please fix the following issues found by CodeFlight code review (project: \(projectPath)):", language: language))
+        lines.append("")
+        for (idx, issue) in issues.enumerated() {
+            let loc = issue.file.isEmpty ? "" : (issue.line.map { "\(issue.file):\($0)" } ?? issue.file)
+            lines.append("\(idx + 1). [\(issue.severity.badge(language))] \(loc.isEmpty ? "" : "`\(loc)` — ")\(issue.title)")
+            if !issue.detail.isEmpty {
+                lines.append("   - 详情与建议：\(issue.detail)")
+            }
+        }
+        lines.append("")
+        lines.append(Copy.t("修复完成后，如需验证服务启动或日志，可直接调用 CodeFlight MCP 的 `restart_running_task` / `get_run_logs` 或 `open_diff` 展示改动。", "After fixing, you may call CodeFlight MCP's `restart_running_task` / `get_run_logs` or `open_diff` to verify.", language: language))
+        return lines.joined(separator: "\n")
+    }
+
+    static func stripCodeFence(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("```") else { return trimmed }
+        var lines = trimmed.components(separatedBy: "\n")
+        if lines.first?.hasPrefix("```") == true { lines.removeFirst() }
+        if lines.last?.trimmingCharacters(in: .whitespaces) == "```" { lines.removeLast() }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func extractJSONArray(from raw: String) -> String {
+        let stripped = stripCodeFence(raw)
+        if let start = stripped.firstIndex(of: "["), let end = stripped.lastIndex(of: "]"), start <= end {
+            return String(stripped[start...end])
+        }
+        return stripped
+    }
+
+    private static func extractJSONObject(from raw: String) -> String {
+        let stripped = stripCodeFence(raw)
+        if let start = stripped.firstIndex(of: "{"), let end = stripped.lastIndex(of: "}"), start <= end {
+            return String(stripped[start...end])
+        }
+        return stripped
+    }
+}

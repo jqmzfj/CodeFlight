@@ -151,6 +151,7 @@ struct SettingsView: View {
                         Text(text("更新来自 GitHub Releases，下载和安装由你确认。", "Updates come from GitHub Releases and require your confirmation to download and install."))
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    AISettingsSection(model: model)
                     section(text("诊断与日志", "Diagnostics & Logs")) {
                         HStack(spacing: 10) {
                             Button(text("打开日志目录", "Open Logs Folder")) {

@@ -635,6 +635,28 @@ struct GitChangesPanel: View {
 
                 Spacer(minLength: 4)
 
+                Button {
+                    model.generateAICommitMessage(for: checkedChanges.map(\.path))
+                } label: {
+                    if model.isGeneratingCommitMessage {
+                        ProgressView().controlSize(.mini).scaleEffect(0.75)
+                    } else {
+                        Image(systemName: "sparkles").font(.system(size: 11))
+                    }
+                }
+                .buttonStyle(WorkbenchIconButtonStyle(size: 20, cornerRadius: 4))
+                .disabled(model.isGeneratingCommitMessage || checkedChanges.isEmpty)
+                .help(text("AI 根据勾选改动生成提交说明", "Generate Commit Message with AI"))
+
+                Button {
+                    model.startAICodeReview(for: checkedChanges.map(\.path))
+                } label: {
+                    Image(systemName: "checkmark.shield").font(.system(size: 11))
+                }
+                .buttonStyle(WorkbenchIconButtonStyle(size: 20, cornerRadius: 4))
+                .disabled(checkedChanges.isEmpty)
+                .help(text("提交前 AI 代码快审", "Pre-Commit AI Code Review"))
+
                 let selectedCount = checkedChanges.count
                 Text("\(selectedCount)/\(model.gitChanges.count)")
                     .font(.system(size: 11, weight: .medium))
