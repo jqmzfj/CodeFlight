@@ -703,15 +703,18 @@ final class CodeFlightMCPServer: ObservableObject {
         alert.informativeText = detail
         alert.addButton(withTitle: Copy.t("允许执行", "Allow", language: language))
         alert.addButton(withTitle: Copy.t("拒绝", "Deny", language: language)).keyEquivalent = "\u{1b}"
-        var timedOut = false
+        final class TimeoutFlag: @unchecked Sendable { var fired = false }
+        let timeoutFlag = TimeoutFlag()
         let timer = Timer(timeInterval: 60, repeats: false) { _ in
-            timedOut = true
-            NSApp?.abortModal()
+            MainActor.assumeIsolated {
+                timeoutFlag.fired = true
+                NSApp?.abortModal()
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         let response = alert.runModal()
         timer.invalidate()
-        return !timedOut && response == .alertFirstButtonReturn
+        return !timeoutFlag.fired && response == .alertFirstButtonReturn
     }
 
     // MARK: - Config Snippet Generators for Codex & Claude Code
