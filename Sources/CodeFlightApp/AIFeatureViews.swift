@@ -3,6 +3,7 @@ import AppKit
 
 struct AICodeReviewRequest: Identifiable {
     let id = UUID()
+    let projectPath: String
     let diff: String
 }
 
@@ -261,6 +262,7 @@ struct AISettingsSection: View {
         }
         .onDisappear {
             saveDebounceTask?.cancel()
+            applyPortText()
             model.saveAIConfiguration()
         }
     }
@@ -365,6 +367,7 @@ struct AISettingsSection: View {
 
 struct AICodeReviewSheet: View {
     @ObservedObject var model: WorkbenchModel
+    let projectPath: String
     let diff: String
     @Environment(\.dismiss) private var dismiss
 
@@ -376,6 +379,8 @@ struct AICodeReviewSheet: View {
     @State private var fixingIssueID: UUID?
     @State private var fixProposal: AIFixProposal?
     @State private var fixError: String?
+    @State private var reviewTask: Task<Void, Never>?
+    @State private var fixTask: Task<Void, Never>?
 
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
 
@@ -438,7 +443,7 @@ struct AICodeReviewSheet: View {
                         let chosen = issues.filter { selectedIDs.contains($0.id) }
                         let targets = chosen.isEmpty ? issues : chosen
                         let prompt = AIClientService.formatFindingsPrompt(
-                            projectPath: model.selectedProject?.path ?? "",
+                            projectPath: projectPath,
                             issues: targets,
                             language: model.language
                         )
@@ -460,6 +465,10 @@ struct AICodeReviewSheet: View {
         .frame(minWidth: 640, idealWidth: 720, minHeight: 380, idealHeight: 500)
         .resizableSheet(minimumWidth: 600, minimumHeight: 360, language: model.language)
         .task { runReview(tier: .primary) }
+        .onDisappear {
+            reviewTask?.cancel()
+            fixTask?.cancel()
+        }
     }
 
     private func issueCard(_ issue: AICodeReviewIssue) -> some View {
@@ -539,19 +548,24 @@ struct AICodeReviewSheet: View {
     }
 
     private func runReview(tier: AIModelTier) {
+        reviewTask?.cancel()
         loading = true; error = nil; fixError = nil; fixProposal = nil
         let cfg = model.aiConfig
         let lang = model.language
-        Task {
+        reviewTask = Task {
             do {
                 let found = try await AIClientService.reviewPreCommitDiff(diff: diff, tier: tier, config: cfg, language: lang)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     issues = found
                     selectedIDs = Set(found.filter { $0.severity != .low }.map(\.id))
-                    model.latestAIReviewIssues = found
+                    if model.selectedProject?.path == projectPath {
+                        model.latestAIReviewIssues = found
+                    }
                     loading = false
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     self.error = error.localizedDescription
                     loading = false
@@ -561,27 +575,35 @@ struct AICodeReviewSheet: View {
     }
 
     private func jumpTo(_ issue: AICodeReviewIssue) {
-        guard let project = model.selectedProject, !issue.file.isEmpty else { return }
-        let full = issue.file.hasPrefix("/") ? issue.file : URL(fileURLWithPath: project.path).appendingPathComponent(issue.file).path
+        guard !issue.file.isEmpty else { return }
+        let full = issue.file.hasPrefix("/") ? issue.file : URL(fileURLWithPath: projectPath).appendingPathComponent(issue.file).path
         guard FileManager.default.fileExists(atPath: full) else { return }
         dismiss()
         model.openFileAtLine(full, line: issue.line ?? 1)
     }
 
     private func generateBuiltinFix(for issue: AICodeReviewIssue) {
-        guard let project = model.selectedProject, !issue.file.isEmpty else { return }
-        let fullPath = issue.file.hasPrefix("/") ? issue.file : URL(fileURLWithPath: project.path).appendingPathComponent(issue.file).path
-        guard let content = try? String(contentsOfFile: fullPath, encoding: .utf8) else {
+        guard !issue.file.isEmpty else { return }
+        let fullPath = issue.file.hasPrefix("/") ? issue.file : URL(fileURLWithPath: projectPath).appendingPathComponent(issue.file).path
+        // If this file is currently open with unsaved edits, feed the live buffer so we never clobber unsaved work.
+        let content: String
+        if model.selectedFile == fullPath && model.shouldUseInlineEditor && model.hasUnsavedEdits {
+            content = model.editorDraft
+        } else if let disk = try? String(contentsOfFile: fullPath, encoding: .utf8) {
+            content = disk
+        } else {
             fixError = text("无法读取目标文件：\(issue.file)", "Cannot read file: \(issue.file)")
             return
         }
         let revision = FileRevision.read(fullPath)
         fixingIssueID = issue.id
         fixError = nil
+        fixTask?.cancel()
         let cfg = model.aiConfig
-        Task {
+        fixTask = Task {
             do {
                 let res = try await AIClientService.generateFixForIssue(issue: issue, fileContent: content, config: cfg)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     fixingIssueID = nil
                     fixProposal = AIFixProposal(
@@ -594,6 +616,7 @@ struct AICodeReviewSheet: View {
                     )
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     fixingIssueID = nil
                     fixError = error.localizedDescription
@@ -778,7 +801,7 @@ struct AISelectionAssistSheet: View {
                     .frame(maxWidth: .infinity, minHeight: 160, alignment: .center)
             }
 
-            if task == .refactor && !result.isEmpty {
+            if task == .refactor && !result.isEmpty && model.shouldUseInlineEditor && model.selectedFile == filePath {
                 Divider()
                 HStack {
                     Spacer()

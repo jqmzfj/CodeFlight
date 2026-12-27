@@ -131,9 +131,28 @@ final class WorkbenchTerminals: ObservableObject {
             ("Claude Code", "claude"),
             ("Gemini CLI", "gemini")
         ]
-        let searchPaths = ["/opt/homebrew/bin", "/usr/local/bin", "\(FileManager.default.homeDirectoryForCurrentUser.path)/.local/bin", "/usr/bin"]
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        var searchPaths: [String] = [
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            "\(home)/.local/bin",
+            "\(home)/.npm-global/bin",
+            "\(home)/.volta/bin",
+            "\(home)/.bun/bin",
+            "/usr/bin"
+        ]
+        if let envPath = ProcessInfo.processInfo.environment["PATH"] {
+            searchPaths.append(contentsOf: envPath.split(separator: ":").map(String.init))
+        }
+        let nvmVersions = "\(home)/.nvm/versions/node"
+        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmVersions) {
+            for v in versions.sorted().reversed() {
+                searchPaths.append("\(nvmVersions)/\(v)/bin")
+            }
+        }
+        let uniquePaths = Array(NSOrderedSet(array: searchPaths).compactMap { $0 as? String })
         return candidates.filter { _, cmd in
-            searchPaths.contains { dir in
+            uniquePaths.contains { dir in
                 FileManager.default.isExecutableFile(atPath: "\(dir)/\(cmd)")
             }
         }

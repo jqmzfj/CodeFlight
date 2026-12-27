@@ -198,6 +198,9 @@ struct GitConflictEditor: View {
     @State private var aiSuggestion: AIConflictSuggestion?
     @State private var aiSuggestError: String?
     @State private var showAISuggestionPopover = false
+    @State private var aiSuggestionBlockIndex: Int?
+    @State private var aiSuggestionSourceSnapshot: String?
+    @State private var aiSuggestionTask: Task<Void, Never>?
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
     private var change: GitChange { GitChange(path: document.file, state: "UU") }
     private var displayedBlock: GitConflictBlock? {
@@ -439,19 +442,24 @@ struct GitConflictEditor: View {
     }
 
     private func requestAIConflictSuggestion() {
-        guard let block = currentBlock else { return }
+        guard !model.isGitBusy, let block = currentBlock else { return }
         guard model.aiConfig.isConfigured else {
             model.showSettings = true
             model.errorMessage = text("请先在设置中配置 AI 模型。", "Configure an AI model in Settings first.")
             return
         }
+        aiSuggestionTask?.cancel()
         aiSuggesting = true
         aiSuggestError = nil
         aiSuggestion = nil
+        aiSuggestionBlockIndex = blockIndex
+        aiSuggestionSourceSnapshot = document.result
         showAISuggestionPopover = true
         let cfg = model.aiConfig
         let file = document.file
-        Task {
+        let capturedBlockIndex = blockIndex
+        let capturedSnapshot = document.result
+        aiSuggestionTask = Task {
             do {
                 let suggestion = try await AIClientService.suggestConflictMerge(
                     file: file,
@@ -460,11 +468,14 @@ struct GitConflictEditor: View {
                     theirs: block.theirs,
                     config: cfg
                 )
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
+                    guard aiSuggestionBlockIndex == capturedBlockIndex, aiSuggestionSourceSnapshot == capturedSnapshot else { return }
                     aiSuggesting = false
                     aiSuggestion = suggestion
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     aiSuggesting = false
                     aiSuggestError = error.localizedDescription
@@ -510,7 +521,11 @@ struct GitConflictEditor: View {
                 HStack {
                     Spacer()
                     Button(text("采纳到中间合并结果", "Apply to Center Result")) {
-                        guard let block = currentBlock, parsedResult == document.result else { return }
+                        guard !model.isGitBusy,
+                              let block = currentBlock,
+                              parsedResult == document.result,
+                              aiSuggestionBlockIndex == blockIndex,
+                              aiSuggestionSourceSnapshot == document.result else { return }
                         var updated = document.result
                         let replacement = s.mergedCode.hasSuffix("\n") ? s.mergedCode : (s.mergedCode + "\n")
                         updated.replaceSubrange(block.range, with: replacement)
@@ -520,7 +535,7 @@ struct GitConflictEditor: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .disabled(currentBlock == nil || GitService.containsConflictMarkers(s.mergedCode))
+                    .disabled(model.isGitBusy || currentBlock == nil || aiSuggestionBlockIndex != blockIndex || aiSuggestionSourceSnapshot != document.result || GitService.containsConflictMarkers(s.mergedCode))
                 }
             }
         }

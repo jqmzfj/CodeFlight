@@ -162,7 +162,10 @@ final class CodeFlightMCPServer: ObservableObject {
             }
         }
         let bodyStart = headerEnd.upperBound
-        let contentLength = Int(headers["content-length"] ?? "0") ?? 0
+        let rawContentLength = headers["content-length"] ?? "0"
+        guard let contentLength = Int(rawContentLength), contentLength >= 0, contentLength <= 2 * 1024 * 1024 else {
+            return nil
+        }
         guard data.count - bodyStart >= contentLength else { return nil }
         let body = data[bodyStart..<(bodyStart + contentLength)]
         return ParsedHTTPRequest(method: method, path: path, headers: headers, body: Data(body))
@@ -171,12 +174,16 @@ final class CodeFlightMCPServer: ObservableObject {
     // MARK: - JSON-RPC 2.0 / MCP Dispatch
 
     private func processHTTPRequest(_ request: ParsedHTTPRequest) async -> (status: String, body: Data) {
-        if request.method == "GET" && request.path == "/health" {
+        let normalizedPath = request.path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? request.path
+        if request.method == "GET" && normalizedPath == "/health" {
             let body = Data("{\"status\":\"ok\",\"server\":\"CodeFlight-MCP\"}".utf8)
             return ("200 OK", body)
         }
         guard request.method == "POST" else {
             return ("405 Method Not Allowed", Data("{\"error\":\"Use POST /mcp\"}".utf8))
+        }
+        guard normalizedPath == "/mcp" || normalizedPath == "/" else {
+            return ("404 Not Found", Data("{\"error\":\"Endpoint not found; use POST /mcp\"}".utf8))
         }
         let expectedAuth = "Bearer \(authToken)"
         guard !authToken.isEmpty, request.headers["authorization"] == expectedAuth else {
@@ -511,11 +518,21 @@ final class CodeFlightMCPServer: ObservableObject {
         case "open_file":
             guard let project = model.selectedProject else { return ("No active project.", true) }
             guard let rawPath = arguments["path"] as? String, !rawPath.isEmpty else { return ("Missing 'path'.", true) }
-            let fullPath = rawPath.hasPrefix("/") ? rawPath : URL(fileURLWithPath: project.path).appendingPathComponent(rawPath).path
-            guard FileManager.default.fileExists(atPath: fullPath) else { return ("File does not exist: \(fullPath)", true) }
-            let line = (arguments["line"] as? Int) ?? 1
+            let candidateURL = rawPath.hasPrefix("/")
+                ? URL(fileURLWithPath: rawPath)
+                : URL(fileURLWithPath: project.path).appendingPathComponent(rawPath)
+            let resolvedPath = candidateURL.standardizedFileURL.resolvingSymlinksInPath().path
+            let allowedRoots = model.projects.map { URL(fileURLWithPath: $0.path).standardizedFileURL.resolvingSymlinksInPath().path }
+            let isWithinWorkspace = allowedRoots.contains { root in
+                resolvedPath == root || resolvedPath.hasPrefix(root.hasSuffix("/") ? root : root + "/")
+            }
+            guard isWithinWorkspace else {
+                return ("Access denied: path must reside inside an open CodeFlight project.", true)
+            }
+            guard FileManager.default.fileExists(atPath: resolvedPath) else { return ("File does not exist: \(resolvedPath)", true) }
+            let line = max(1, (arguments["line"] as? Int) ?? 1)
             let column = arguments["column"] as? Int
-            model.openFileAtLine(fullPath, line: line, column: column)
+            model.openFileAtLine(resolvedPath, line: line, column: column)
             NSApp?.activate(ignoringOtherApps: true)
             return ("Opened \(rawPath) at line \(line).", false)
 
@@ -554,9 +571,28 @@ final class CodeFlightMCPServer: ObservableObject {
         }
     }
 
+    private func isSafeRelativeRepoPath(_ path: String) -> Bool {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.hasPrefix("/"), !trimmed.hasPrefix("-") else { return false }
+        let components = trimmed.split(separator: "/")
+        return !components.contains("..")
+    }
+
     private func executeLocalGitTool(name: String, arguments: [String: Any], model: WorkbenchModel) async -> (text: String, isError: Bool) {
         guard let project = model.selectedProject, model.isGitRepository else {
             return ("Active project is not a Git repository.", true)
+        }
+        guard !model.isGitBusy else {
+            return ("CodeFlight is currently executing another Git operation. Wait a moment and retry.", true)
+        }
+        let workingTreeMutators: Set<String> = ["git_checkout", "git_pull", "git_stash"]
+        if workingTreeMutators.contains(name) {
+            if model.hasUnsavedEdits {
+                return ("Editor has unsaved changes. Ask the user to save their open file before running '\(name)'.", true)
+            }
+            if model.gitChanges.contains(where: \.isConflicted) {
+                return ("Repository has unresolved merge conflicts. Resolve conflicts in CodeFlight before running '\(name)'.", true)
+            }
         }
         let writeTools: Set<String> = ["git_commit", "git_checkout", "git_create_branch", "git_stash", "git_pull"]
         if writeTools.contains(name), confirmLocalGitWrites {
@@ -586,6 +622,7 @@ final class CodeFlightMCPServer: ObservableObject {
 
         case "git_stage":
             guard let paths = arguments["paths"] as? [String], !paths.isEmpty else { return ("Missing 'paths'.", true) }
+            guard paths.allSatisfy(isSafeRelativeRepoPath) else { return ("Invalid path in 'paths'.", true) }
             let quoted = paths.map(Shell.quote).joined(separator: " ")
             let res = await CommandRunner.run(command: "git --literal-pathspecs add -A -- \(quoted)", cwd: project.path)
             await model.refreshGitStatus(project)
@@ -593,6 +630,7 @@ final class CodeFlightMCPServer: ObservableObject {
 
         case "git_unstage":
             guard let paths = arguments["paths"] as? [String], !paths.isEmpty else { return ("Missing 'paths'.", true) }
+            guard paths.allSatisfy(isSafeRelativeRepoPath) else { return ("Invalid path in 'paths'.", true) }
             let quoted = paths.map(Shell.quote).joined(separator: " ")
             let res = await CommandRunner.run(command: "git --literal-pathspecs restore --staged -- \(quoted)", cwd: project.path)
             await model.refreshGitStatus(project)
@@ -603,6 +641,7 @@ final class CodeFlightMCPServer: ObservableObject {
                 return ("Missing commit 'message'.", true)
             }
             if let paths = arguments["paths"] as? [String], !paths.isEmpty {
+                guard paths.allSatisfy(isSafeRelativeRepoPath) else { return ("Invalid path in 'paths'.", true) }
                 await model.refreshGitStatus(project)
                 let res = await GitService.commitChecked(paths: paths, allChanges: model.gitChanges, message: message, at: project.path)
                 await model.refreshProject(project)
@@ -656,28 +695,23 @@ final class CodeFlightMCPServer: ObservableObject {
         if let handler = confirmationHandler {
             return await handler(title, detail)
         }
-        NSApp?.activate(ignoringOtherApps: true)
-        return await withCheckedContinuation { continuation in
-            let alert = NSAlert()
-            alert.alertStyle = .informational
-            alert.messageText = title
-            alert.informativeText = detail
-            alert.addButton(withTitle: Copy.t("允许执行", "Allow", language: language))
-            alert.addButton(withTitle: Copy.t("拒绝", "Deny", language: language)).keyEquivalent = "\u{1b}"
-            var resumed = false
-            let timeoutWork = DispatchWorkItem {
-                guard !resumed else { return }
-                resumed = true
-                NSApp.abortModal()
-                continuation.resume(returning: false)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 60, execute: timeoutWork)
-            let response = alert.runModal()
-            timeoutWork.cancel()
-            guard !resumed else { return }
-            resumed = true
-            continuation.resume(returning: response == .alertFirstButtonReturn)
+        guard let app = NSApp else { return false }
+        app.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: Copy.t("允许执行", "Allow", language: language))
+        alert.addButton(withTitle: Copy.t("拒绝", "Deny", language: language)).keyEquivalent = "\u{1b}"
+        var timedOut = false
+        let timer = Timer(timeInterval: 60, repeats: false) { _ in
+            timedOut = true
+            NSApp?.abortModal()
         }
+        RunLoop.main.add(timer, forMode: .common)
+        let response = alert.runModal()
+        timer.invalidate()
+        return !timedOut && response == .alertFirstButtonReturn
     }
 
     // MARK: - Config Snippet Generators for Codex & Claude Code

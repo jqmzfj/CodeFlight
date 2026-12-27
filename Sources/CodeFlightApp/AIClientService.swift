@@ -70,17 +70,20 @@ enum AIClientError: LocalizedError {
     case invalidURL
     case httpError(Int, String)
     case emptyResponse
+    case fileTooLarge(Int)
 
     var errorDescription: String? {
         switch self {
         case .notConfigured:
             return "请先在「设置 → AI」中配置主力模型接口地址与 API Key。"
         case .invalidURL:
-            return "AI 接口地址格式无效，请检查 Base URL。"
+            return "AI 接口地址格式无效，请检查 Base URL（需以 http:// 或 https:// 开头）。"
         case .httpError(let status, let body):
             return "AI 接口请求失败（HTTP \(status)）：\(body.prefix(300))"
         case .emptyResponse:
             return "AI 返回内容为空，请稍后重试。"
+        case .fileTooLarge(let limit):
+            return "当前文件超过安全全量改写上限（\(limit) 字符），为防止截断丢失代码已阻止直接覆写。请使用「复制给外部 AI」或 MCP 让 Codex 局部修改。"
         }
     }
 }
@@ -112,8 +115,13 @@ enum AIClientService {
         for rawLine in diff.components(separatedBy: "\n") {
             if rawLine.hasPrefix("diff --git ") {
                 flush()
-                let parts = rawLine.split(separator: " ")
-                let bPath = parts.count >= 4 ? String(parts[3].dropFirst(2)) : rawLine
+                let bPath: String
+                if let range = rawLine.range(of: " b/", options: .backwards) {
+                    bPath = String(rawLine[range.upperBound...])
+                } else {
+                    let parts = rawLine.split(separator: " ")
+                    bPath = parts.count >= 4 ? String(parts[3].dropFirst(2)) : rawLine
+                }
                 let filename = URL(fileURLWithPath: bPath).lastPathComponent
                 skipCurrent = ignoredDiffBasenames.contains(filename)
                     || filename.hasSuffix(".min.js")
@@ -163,10 +171,20 @@ enum AIClientService {
         let apiKey = endpoint.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let model = endpoint.model
 
+        func validatedURL(_ string: String) throws -> URL {
+            guard let url = URL(string: string),
+                  let scheme = url.scheme?.lowercased(),
+                  (scheme == "http" || scheme == "https"),
+                  let host = url.host, !host.isEmpty else {
+                throw AIClientError.invalidURL
+            }
+            return url
+        }
+
         switch endpoint.provider {
         case .openAICompatible:
             let urlStr = base.hasSuffix("/chat/completions") ? base : "\(base)/chat/completions"
-            guard let url = URL(string: urlStr) else { throw AIClientError.invalidURL }
+            let url = try validatedURL(urlStr)
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -191,7 +209,7 @@ enum AIClientService {
 
         case .anthropic:
             let urlStr = base.hasSuffix("/messages") ? base : "\(base)/messages"
-            guard let url = URL(string: urlStr) else { throw AIClientError.invalidURL }
+            let url = try validatedURL(urlStr)
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -211,11 +229,14 @@ enum AIClientService {
 
         case .gemini:
             let encodedModel = model.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? model
-            let urlStr = "\(base)/models/\(encodedModel):generateContent?key=\(apiKey)"
-            guard let url = URL(string: urlStr) else { throw AIClientError.invalidURL }
+            let urlStr = "\(base)/models/\(encodedModel):generateContent"
+            let url = try validatedURL(urlStr)
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if !apiKey.isEmpty {
+                req.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
+            }
             let payload: [String: Any] = [
                 "systemInstruction": ["parts": [["text": system]]],
                 "contents": [["role": "user", "parts": [["text": user]]]],
@@ -232,9 +253,15 @@ enum AIClientService {
         case .openAICompatible:
             guard let choices = json["choices"] as? [[String: Any]],
                   let first = choices.first,
-                  let message = first["message"] as? [String: Any],
-                  let content = message["content"] as? String else { return nil }
-            return content
+                  let message = first["message"] as? [String: Any] else { return nil }
+            if let content = message["content"] as? String {
+                return content
+            }
+            if let parts = message["content"] as? [[String: Any]] {
+                let texts = parts.compactMap { $0["text"] as? String }
+                return texts.isEmpty ? nil : texts.joined(separator: "\n")
+            }
+            return nil
         case .anthropic:
             guard let content = json["content"] as? [[String: Any]] else { return nil }
             let parts = content.compactMap { $0["text"] as? String }
@@ -306,11 +333,16 @@ enum AIClientService {
 
     /// Built-in Mode 1 Fix: uses Reasoning (strong) model to generate a complete fixed file
     /// for preview and user-confirmed application (never writes directly to disk!).
+    /// Refuses files > 24,000 chars so full-file replacement can NEVER silently truncate code.
     static func generateFixForIssue(
         issue: AICodeReviewIssue,
         fileContent: String,
         config: AIConfiguration
     ) async throws -> (fixedContent: String, explanation: String) {
+        let maxSafeFixChars = 24_000
+        guard fileContent.count <= maxSafeFixChars else {
+            throw AIClientError.fileTooLarge(maxSafeFixChars)
+        }
         let system = """
         你是一位资深全栈工程师。请针对指定问题最小化修复下面的文件内容，不要破坏无关代码和原有格式。
         请严格返回 JSON 对象：
@@ -322,7 +354,7 @@ enum AIClientService {
         详情：\(issue.detail)
 
         --- 当前文件完整内容 ---
-        \(String(fileContent.prefix(24_000)))
+        \(fileContent)
         """
         let raw = try await complete(system: system, user: user, tier: .reasoning, config: config)
         let cleaned = extractJSONObject(from: raw)
@@ -392,9 +424,13 @@ enum AIClientService {
             let system = "你是资深代码审计专家。请指出这段代码中可能存在的 Bug、边界问题、性能隐患或安全风险，并给出简明修复方案。"
             return try await complete(system: system, user: "文件：\(file)\n\n```\n\(clipped)\n```", tier: tier ?? .primary, config: config)
         case .refactor:
+            let maxSafeRefactorChars = 12_000
+            guard code.count <= maxSafeRefactorChars else {
+                throw AIClientError.fileTooLarge(maxSafeRefactorChars)
+            }
             let extra = customInstruction.trimmingCharacters(in: .whitespacesAndNewlines)
             let system = "你是资深代码重构专家。请根据要求改写代码。只返回改写后的完整代码片段，不要加解释文字。\(extra.isEmpty ? "" : "用户要求：\(extra)")"
-            let raw = try await complete(system: system, user: "文件：\(file)\n\n```\n\(clipped)\n```", tier: tier ?? .primary, config: config)
+            let raw = try await complete(system: system, user: "文件：\(file)\n\n```\n\(code)\n```", tier: tier ?? .primary, config: config)
             return stripCodeFence(raw)
         }
     }

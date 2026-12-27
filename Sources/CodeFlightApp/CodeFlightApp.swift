@@ -1826,18 +1826,21 @@ final class WorkbenchModel: ObservableObject {
     }
 
     func startAICodeReview(for paths: [String]) {
+        guard let project = selectedProject else { return }
         guard aiConfig.isConfigured else {
             showSettings = true
             errorMessage = Copy.t("请先在设置中配置 AI 主力模型。", "Please configure a Primary AI model in Settings first.", language: language)
             return
         }
+        let projectPath = project.path
         Task {
             let diff = await collectDiffForAI(paths: paths)
             await MainActor.run {
+                guard selectedProject?.path == projectPath else { return }
                 if diff.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     errorMessage = Copy.t("当前勾选的文件没有可供审查的代码差异。", "No text diff to review.", language: language)
                 } else {
-                    aiReviewRequest = AICodeReviewRequest(diff: diff)
+                    aiReviewRequest = AICodeReviewRequest(projectPath: projectPath, diff: diff)
                 }
             }
         }

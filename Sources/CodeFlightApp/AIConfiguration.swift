@@ -227,6 +227,7 @@ final class AIConfigurationStore: @unchecked Sendable {
         decoded.apiKey = LocalSecretCipher.decrypt(decoded.apiKey)
         decoded.fastSlot.apiKey = LocalSecretCipher.decrypt(decoded.fastSlot.apiKey)
         decoded.reasoningSlot.apiKey = LocalSecretCipher.decrypt(decoded.reasoningSlot.apiKey)
+        decoded.mcpAuthToken = LocalSecretCipher.decrypt(decoded.mcpAuthToken)
         if decoded.mcpAuthToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             decoded.mcpAuthToken = AIConfiguration.generateToken()
         }
@@ -242,6 +243,7 @@ final class AIConfigurationStore: @unchecked Sendable {
         persisted.apiKey = LocalSecretCipher.encrypt(config.apiKey)
         persisted.fastSlot.apiKey = LocalSecretCipher.encrypt(config.fastSlot.apiKey)
         persisted.reasoningSlot.apiKey = LocalSecretCipher.encrypt(config.reasoningSlot.apiKey)
+        persisted.mcpAuthToken = LocalSecretCipher.encrypt(config.mcpAuthToken)
 
         let fm = FileManager.default
         let dir = fileURL.deletingLastPathComponent()

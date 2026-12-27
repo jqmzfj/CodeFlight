@@ -268,4 +268,95 @@ final class AIIntegrationAndMCPTests: XCTestCase {
         XCTAssertTrue(text.contains("get_latest_ai_findings"))
         XCTAssertTrue(text.contains("open_push_dialog"))
     }
+
+    func testLargeFileSafetyBlocksTruncatedAIFixAndRefactor() async {
+        var cfg = AIConfiguration()
+        cfg.baseURL = "https://api.openai.com/v1"
+        cfg.apiKey = "sk-test-large-file-guard"
+        cfg.primaryModel = "gpt-4.1"
+
+        let hugeFixContent = String(repeating: "a", count: 24_001)
+        let issue = AICodeReviewIssue(severity: .high, file: "Big.swift", line: 10, title: "Bug", detail: "Fix")
+        do {
+            _ = try await AIClientService.generateFixForIssue(issue: issue, fileContent: hugeFixContent, config: cfg)
+            XCTFail("Expected fileTooLarge error for > 24,000 char AI fix")
+        } catch let error as AIClientError {
+            if case .fileTooLarge(let limit) = error {
+                XCTAssertEqual(limit, 24_000)
+            } else {
+                XCTFail("Unexpected AIClientError: \(error)")
+            }
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+
+        let hugeRefactorContent = String(repeating: "b", count: 12_001)
+        do {
+            _ = try await AIClientService.assistSelection(
+                file: "Big.swift",
+                code: hugeRefactorContent,
+                task: .refactor,
+                customInstruction: "clean up",
+                config: cfg
+            )
+            XCTFail("Expected fileTooLarge error for > 12,000 char refactor")
+        } catch let error as AIClientError {
+            if case .fileTooLarge(let limit) = error {
+                XCTAssertEqual(limit, 12_000)
+            } else {
+                XCTFail("Unexpected AIClientError: \(error)")
+            }
+        } catch {
+            XCTFail("Unexpected error: \(error)")
+        }
+    }
+
+    func testGeminiUsesHeaderNotQueryKeyAndInvalidURLIsRejected() throws {
+        let geminiEndpoint = ResolvedAIModelEndpoint(
+            provider: .gemini,
+            baseURL: "https://generativelanguage.googleapis.com/v1beta",
+            apiKey: "AIzaSecretHeaderOnlyKey",
+            model: "gemini-2.5-flash"
+        )
+        let req = try AIClientService.buildRequest(system: "s", user: "u", endpoint: geminiEndpoint)
+        XCTAssertFalse(req.url?.absoluteString.contains("AIzaSecretHeaderOnlyKey") ?? true, "Gemini API key must never be placed in URL query string")
+        XCTAssertEqual(req.value(forHTTPHeaderField: "x-goog-api-key"), "AIzaSecretHeaderOnlyKey")
+
+        let badEndpoint = ResolvedAIModelEndpoint(
+            provider: .openAICompatible,
+            baseURL: "api.deepseek.com/v1",
+            apiKey: "sk-test",
+            model: "deepseek-chat"
+        )
+        XCTAssertThrowsError(try AIClientService.buildRequest(system: "s", user: "u", endpoint: badEndpoint))
+    }
+
+    @MainActor
+    func testMCPHTTPParserRejectsNegativeContentLengthAndOpenFileBlocksPathTraversal() async throws {
+        // Negative Content-Length must never crash Range slicing
+        let malformed = Data("POST /mcp HTTP/1.1\r\nContent-Length: -10\r\n\r\n{}".utf8)
+        XCTAssertNil(CodeFlightMCPServer.parseHTTPRequest(malformed))
+
+        // open_file must block paths outside open workspaces
+        let model = WorkbenchModel(restoringSession: false)
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("codeflight-mcp-sandbox-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let project = Project(name: "Sandbox", path: tempDir.path)
+        model.projects = [project]
+        model.selectedProjectID = project.id
+
+        let callBody = try JSONSerialization.data(withJSONObject: [
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "tools/call",
+            "params": ["name": "open_file", "arguments": ["path": "/etc/hosts", "line": 1]]
+        ])
+        let respData = await model.mcpServer.handleJSONRPC(body: callBody)
+        let respJSON = try JSONSerialization.jsonObject(with: respData) as? [String: Any]
+        let result = respJSON?["result"] as? [String: Any]
+        XCTAssertEqual(result?["isError"] as? Bool, true)
+        let content = (result?["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
+        XCTAssertTrue(content.contains("Access denied"))
+    }
 }
