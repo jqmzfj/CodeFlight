@@ -1,4 +1,5 @@
 import XCTest
+import Network
 @testable import CodeFlightApp
 
 final class AIIntegrationAndMCPTests: XCTestCase {
@@ -442,5 +443,232 @@ final class AIIntegrationAndMCPTests: XCTestCase {
         XCTAssertEqual(result?["isError"] as? Bool, true)
         let content = (result?["content"] as? [[String: Any]])?.first?["text"] as? String ?? ""
         XCTAssertTrue(content.contains("Access denied"))
+    }
+
+    /// Real end-to-end TCP integration test covering:
+    /// 1. Real URLSession -> Real local HTTP proxy listener -> OpenAI / Anthropic / Gemini protocols
+    /// 2. All 5 built-in AI features over live HTTP (Commit, Pre-Commit Review, Mechanical & Business Conflict, Run Log Diagnosis, Git Summary)
+    /// 3. Full live loopback MCP HTTP tool chain against a real temporary Git repository
+    @MainActor
+    func testRealEndToEndHTTPProxyMultiProviderAIFeaturesAndLiveMCPGitTools() async throws {
+        // --- Part 1 & 2: Real Local HTTP Proxy + Live AI Protocol & Feature E2E ---
+        let proxyPort = Int.random(in: 50200...58900)
+        let proxyQueue = DispatchQueue(label: "test.ai.real.proxy")
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: NWEndpoint.Port(rawValue: UInt16(proxyPort))!)
+        let proxyListener = try NWListener(using: params)
+
+        final class ProxyRecorder: @unchecked Sendable {
+            private let lock = NSLock()
+            var seenTargets: [String] = []
+            var seenHeaders: [[String: String]] = []
+            var nextResponseJSON: String = #"{"choices":[{"message":{"content":"OK"}}]}"#
+            func record(target: String, headers: [String: String]) -> String {
+                lock.lock(); defer { lock.unlock() }
+                seenTargets.append(target)
+                seenHeaders.append(headers)
+                return nextResponseJSON
+            }
+            func setNextResponse(_ json: String) {
+                lock.lock(); defer { lock.unlock() }
+                nextResponseJSON = json
+            }
+            func snapshot() -> ([String], [[String: String]]) {
+                lock.lock(); defer { lock.unlock() }
+                return (seenTargets, seenHeaders)
+            }
+        }
+        let recorder = ProxyRecorder()
+
+        proxyListener.newConnectionHandler = { conn in
+            conn.start(queue: proxyQueue)
+            @Sendable func readMore(_ buf: Data) {
+                conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, done, err in
+                    if err != nil { conn.cancel(); return }
+                    var acc = buf
+                    if let data { acc.append(data) }
+                    if let parsed = CodeFlightMCPServer.parseHTTPRequest(acc) {
+                        let jsonBody = recorder.record(target: parsed.path, headers: parsed.headers)
+                        let bodyData = Data(jsonBody.utf8)
+                        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(bodyData.count)\r\nConnection: close\r\n\r\n"
+                        var out = Data(header.utf8)
+                        out.append(bodyData)
+                        conn.send(content: out, completion: .contentProcessed { _ in conn.cancel() })
+                    } else if done {
+                        conn.cancel()
+                    } else {
+                        readMore(acc)
+                    }
+                }
+            }
+            readMore(Data())
+        }
+        let readyExp = expectation(description: "proxy ready")
+        proxyListener.stateUpdateHandler = { state in
+            if case .ready = state { readyExp.fulfill() }
+        }
+        proxyListener.start(queue: proxyQueue)
+        defer { proxyListener.cancel() }
+        await fulfillment(of: [readyExp], timeout: 5)
+
+        var cfg = AIConfiguration()
+        cfg.proxyURL = "http://127.0.0.1:\(proxyPort)"
+        cfg.provider = .openAICompatible
+        cfg.baseURL = "http://mock-openai.codeflight.local/v1"
+        cfg.apiKey = "sk-e2e-openai"
+        cfg.primaryModel = "gpt-4.1"
+        cfg.primaryUseProxy = true
+
+        cfg.fastSlot = AIModelSlot(
+            reusePrimaryEndpoint: false,
+            provider: .gemini,
+            baseURL: "http://mock-gemini.codeflight.local/v1beta",
+            apiKey: "AIza-e2e-gemini",
+            model: "gemini-2.5-flash",
+            useProxy: true
+        )
+        cfg.reasoningSlot = AIModelSlot(
+            reusePrimaryEndpoint: false,
+            provider: .anthropic,
+            baseURL: "http://mock-anthropic.codeflight.local/v1",
+            apiKey: "sk-ant-e2e",
+            model: "claude-sonnet-4-20250514",
+            useProxy: true
+        )
+
+        // 1) Commit Message via Fast tier (Gemini over HTTP proxy)
+        recorder.setNextResponse(#"{"candidates":[{"content":{"parts":[{"text":"feat: 增加按模型独立代理配置"}]}}]}"#)
+        let commitMsg = try await AIClientService.generateCommitMessage(diff: "diff --git a/a.swift b/a.swift\n+let x = 1", config: cfg, language: .chinese)
+        XCTAssertEqual(commitMsg, "feat: 增加按模型独立代理配置")
+
+        // 2) Pre-Commit Risk Review via Primary tier (OpenAI over HTTP proxy)
+        recorder.setNextResponse(#"{"choices":[{"message":{"content":"[{\"severity\":\"high\",\"file\":\"Auth.swift\",\"line\":12,\"title\":\"SQL 注入风险\",\"detail\":\"改用参数化查询\"}]"}}]}"#)
+        let issues = try await AIClientService.reviewPreCommitDiff(diff: "diff --git a/Auth.swift b/Auth.swift\n+query(userInput)", config: cfg, language: .chinese)
+        XCTAssertEqual(issues.count, 1)
+        XCTAssertEqual(issues.first?.severity, .high)
+        XCTAssertEqual(issues.first?.file, "Auth.swift")
+
+        // 3) Conflict Merge via Reasoning tier (Anthropic over HTTP proxy) — Mechanical + Business
+        recorder.setNextResponse(#"{"content":[{"type":"text","text":"{\"oursIntent\":\"Add A\",\"theirsIntent\":\"Add B\",\"conflictType\":\"mechanical\",\"needsHumanDecision\":false,\"reason\":\"Independent imports\",\"mergedCode\":\"import A\\nimport B\"}"}]}"#)
+        let mech = try await AIClientService.suggestConflictMerge(file: "App.swift", base: nil, ours: "import A", theirs: "import B", config: cfg)
+        XCTAssertTrue(mech.canAutoApply)
+
+        recorder.setNextResponse(#"{"content":[{"type":"text","text":"{\"oursIntent\":\"Price 10\",\"theirsIntent\":\"Price 20\",\"conflictType\":\"business\",\"needsHumanDecision\":true,\"reason\":\"Business pricing conflict\",\"mergedCode\":\"\"}"}]}"#)
+        let biz = try await AIClientService.suggestConflictMerge(file: "Price.swift", base: "let p = 5", ours: "let p = 10", theirs: "let p = 20", config: cfg)
+        XCTAssertTrue(biz.needsHumanDecision)
+        XCTAssertFalse(biz.canAutoApply)
+
+        // 4) Run Log Diagnosis via Primary tier (OpenAI over HTTP proxy)
+        recorder.setNextResponse(#"{"choices":[{"message":{"content":"端口 8080 已被占用，建议执行 lsof -i :8080 排查。"}}]}"#)
+        let diag = try await AIClientService.diagnoseRunLog(command: "npm run dev", output: "Error: listen EADDRINUSE :::8080", config: cfg)
+        XCTAssertTrue(diag.contains("8080"))
+
+        // 5) Git Summary via Fast tier (Gemini over HTTP proxy)
+        recorder.setNextResponse(####"{"candidates":[{"content":{"parts":[{"text":"### 新增\n- 支持按模型勾选代理"}]}}]}"####)
+        let summary = try await AIClientService.summarizeCommits(title: "main", commitsText: "- [abc1234] add proxy", kind: .changelog, config: cfg)
+        XCTAssertTrue(summary.contains("代理"))
+
+        // Verify ALL 6 real requests traversed the HTTP proxy with expected provider auth headers!
+        let (targets, headers) = recorder.snapshot()
+        XCTAssertEqual(targets.count, 6)
+        XCTAssertTrue(targets[0].contains("mock-gemini.codeflight.local"))
+        XCTAssertEqual(headers[0]["x-goog-api-key"], "AIza-e2e-gemini")
+        XCTAssertTrue(targets[1].contains("mock-openai.codeflight.local"))
+        XCTAssertEqual(headers[1]["authorization"], "Bearer sk-e2e-openai")
+        XCTAssertTrue(targets[2].contains("mock-anthropic.codeflight.local"))
+        XCTAssertEqual(headers[2]["x-api-key"], "sk-ant-e2e")
+
+        // --- Part 3: Real Live Loopback MCP HTTP Server + Real Git Repository E2E ---
+        let repoDir = FileManager.default.temporaryDirectory.appendingPathComponent("codeflight-mcp-e2e-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: repoDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: repoDir) }
+
+        let initGit = await CommandRunner.run(
+            command: "git init -b main && git config user.name 'Tester' && git config user.email 't@test.local' && printf 'hello\\n' > README.md && git add README.md && git commit -m 'init' && printf 'hello world\\n' > README.md",
+            cwd: repoDir.path
+        )
+        XCTAssertEqual(initGit.status, 0, initGit.output)
+
+        let model = WorkbenchModel(restoringSession: false)
+        let project = Project(name: "E2ERepo", path: repoDir.path)
+        model.projects = [project]
+        model.selectedProjectID = project.id
+        model.latestAIReviewIssues = issues
+        model.latestAIDiagnosis = diag
+        await model.refreshProject(project)
+
+        let mcpPort = Int.random(in: 59000...63000)
+        var mcpCfg = AIConfiguration()
+        mcpCfg.mcpEnabled = true
+        mcpCfg.mcpPort = mcpPort
+        mcpCfg.mcpAuthToken = "e2e-live-token"
+        mcpCfg.mcpAllowLocalGit = true
+        mcpCfg.mcpConfirmLocalGitWrites = true
+        model.mcpServer.apply(config: mcpCfg)
+        defer { model.mcpServer.stop() }
+        for _ in 0..<40 where !model.mcpServer.isRunning {
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(model.mcpServer.isRunning)
+
+        func callMCP(_ method: String, params: [String: Any] = [:]) async throws -> [String: Any] {
+            var req = URLRequest(url: URL(string: "http://127.0.0.1:\(mcpPort)/mcp")!)
+            req.httpMethod = "POST"
+            req.setValue("Bearer e2e-live-token", forHTTPHeaderField: "Authorization")
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: ["jsonrpc": "2.0", "id": 1, "method": method, "params": params])
+            let (data, resp) = try await URLSession.shared.data(for: req)
+            XCTAssertEqual((resp as? HTTPURLResponse)?.statusCode, 200)
+            return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        }
+
+        func callTool(_ name: String, args: [String: Any] = [:]) async throws -> (text: String, isError: Bool) {
+            let res = try await callMCP("tools/call", params: ["name": name, "arguments": args])
+            let result = res["result"] as? [String: Any]
+            let isError = (result?["isError"] as? Bool) ?? true
+            let text = ((result?["content"] as? [[String: Any]])?.first?["text"] as? String) ?? ""
+            return (text, isError)
+        }
+
+        // Verify initialize + all core read/write/guard tools over live HTTP
+        let initResp = try await callMCP("initialize")
+        XCTAssertNotNil((initResp["result"] as? [String: Any])?["serverInfo"])
+
+        let projectsRes = try await callTool("list_projects")
+        XCTAssertFalse(projectsRes.isError)
+        XCTAssertTrue(projectsRes.text.contains("E2ERepo"))
+
+        let statusRes = try await callTool("get_git_status")
+        XCTAssertFalse(statusRes.isError)
+        XCTAssertTrue(statusRes.text.contains("README.md"))
+
+        let diffRes = try await callTool("get_git_diff", args: ["path": "README.md"])
+        XCTAssertFalse(diffRes.isError)
+        XCTAssertTrue(diffRes.text.contains("hello world"))
+
+        let findingsRes = try await callTool("get_latest_ai_findings")
+        XCTAssertFalse(findingsRes.isError)
+        XCTAssertTrue(findingsRes.text.contains("SQL 注入风险"))
+        XCTAssertTrue(findingsRes.text.contains("8080"))
+
+        let openRes = try await callTool("open_file", args: ["path": "README.md", "line": 1])
+        XCTAssertFalse(openRes.isError)
+
+        // Stage + Commit with user approval -> real Git commit created!
+        let stageRes = try await callTool("git_stage", args: ["paths": ["README.md"]])
+        XCTAssertFalse(stageRes.isError)
+
+        model.mcpServer.confirmationHandler = { _, _ in true }
+        let commitRes = try await callTool("git_commit", args: ["message": "e2e mcp commit"])
+        XCTAssertFalse(commitRes.isError, commitRes.text)
+
+        let logRes = try await callTool("get_git_log", args: ["limit": 5])
+        XCTAssertFalse(logRes.isError)
+        XCTAssertTrue(logRes.text.contains("e2e mcp commit"))
+
+        // Hard-blocked dangerous tool still rejected over live HTTP
+        let blockedRes = try await callTool("git_push")
+        XCTAssertTrue(blockedRes.isError)
+        XCTAssertTrue(blockedRes.text.contains("permanently blocked"))
     }
 }
