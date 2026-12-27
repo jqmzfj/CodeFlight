@@ -39,10 +39,10 @@ final class CodeFlightMCPServer: ObservableObject {
             stop()
             return
         }
-        // Only sync ~/.agents/skills/codeflight/SKILL.md when MCP starts or port changes
-        // (avoids redundant disk writes while typing unrelated AI settings).
+        // Sync ~/.agents/skills/codeflight/SKILL.md when MCP starts, port changes,
+        // or the on-disk file is missing/outdated compared to this version's template.
         if lastSyncedSkillPort != config.mcpPort || !FileManager.default.fileExists(atPath: CodeFlightSkillInstaller.defaultSkillURL.path) {
-            if CodeFlightSkillInstaller.installSkill(port: config.mcpPort) {
+            if CodeFlightSkillInstaller.syncSkillIfNeeded(port: config.mcpPort) {
                 lastSyncedSkillPort = config.mcpPort
             }
         }

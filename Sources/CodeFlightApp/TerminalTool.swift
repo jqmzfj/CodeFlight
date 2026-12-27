@@ -175,6 +175,12 @@ final class WorkbenchTerminals: ObservableObject {
         selection.removeValue(forKey: id)
         nextNumber.removeValue(forKey: id)
     }
+    func transferProject(_ id: UUID, to target: WorkbenchTerminals) {
+        guard let moved = sessions.removeValue(forKey: id) else { return }
+        target.sessions[id] = moved
+        target.selection[id] = selection.removeValue(forKey: id) ?? moved.first?.id
+        target.nextNumber[id] = nextNumber.removeValue(forKey: id) ?? (moved.count + 1)
+    }
     func closeAll() { Array(sessions.keys).forEach(closeProject) }
 }
 

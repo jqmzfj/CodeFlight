@@ -610,4 +610,81 @@ enum EditorSmartEditing {
         guard let scalar = UnicodeScalar(unit) else { return nil }
         return Character(scalar)
     }
+
+    // MARK: - Additional IDEA Line Operations (Whole-line Copy/Cut, Delete Line, Open Line, Smart Home)
+
+    /// Returns the full line text (guaranteed to end with `\n`) at `cursorUTF16` for no-selection Cmd+C / Cmd+X.
+    static func wholeLineCopyText(in text: String, cursorUTF16: Int) -> String {
+        let ns = text as NSString
+        let safeLoc = min(max(0, cursorUTF16), ns.length)
+        let lineRange = ns.lineRange(for: NSRange(location: safeLoc, length: 0))
+        let content = ns.substring(with: lineRange)
+        return content.hasSuffix("\n") ? content : (content + "\n")
+    }
+
+    /// Deletes the current line (or all lines touched by `selection`) like IDEA `Cmd+Backspace` / `Cmd+Shift+K`.
+    static func deleteLines(in text: String, selection: NSRange) -> SmartEditResult {
+        let ns = text as NSString
+        let safeLoc = min(max(0, selection.location), ns.length)
+        let safeEnd = min(max(safeLoc, NSMaxRange(selection)), ns.length)
+        var blockRange = expandedLineBlockRange(in: ns, selection: NSRange(location: safeLoc, length: safeEnd - safeLoc))
+        // If deleting the last line that has no trailing newline, also swallow the preceding newline so no blank tail remains.
+        if NSMaxRange(blockRange) == ns.length && blockRange.location > 0 && !ns.substring(with: blockRange).hasSuffix("\n") {
+            blockRange = NSRange(location: blockRange.location - 1, length: blockRange.length + 1)
+        }
+        let nextCursor = min(blockRange.location, max(0, ns.length - blockRange.length))
+        return SmartEditResult(
+            replaceRange: blockRange,
+            replacement: "",
+            newSelection: NSRange(location: nextCursor, length: 0)
+        )
+    }
+
+    /// Opens a new indented line below the current line without splitting it (`Shift+Return`).
+    static func openLineBelow(in text: String, selection: NSRange, indentStyle: EditorIndentStyle) -> SmartEditResult {
+        let ns = text as NSString
+        let safeEnd = min(max(0, NSMaxRange(selection)), ns.length)
+        let lineRange = ns.lineRange(for: NSRange(location: safeEnd, length: 0))
+        let lineText = ns.substring(with: lineRange)
+        let hasNewline = lineText.hasSuffix("\n")
+        let insertLoc = hasNewline ? (NSMaxRange(lineRange) - 1) : NSMaxRange(lineRange)
+        let indent = leadingWhitespace(of: lineText)
+        let trimmed = lineText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let extra = (trimmed.hasSuffix("{") || trimmed.hasSuffix("(") || trimmed.hasSuffix("[") || trimmed.hasSuffix(":")) ? indentStyle.unit : ""
+        let insertion = "\n" + indent + extra
+        return SmartEditResult(
+            replaceRange: NSRange(location: insertLoc, length: 0),
+            replacement: insertion,
+            newSelection: NSRange(location: insertLoc + insertion.utf16.count, length: 0)
+        )
+    }
+
+    /// Opens a new indented line above the current line without splitting it (`Cmd+Opt+Return`).
+    static func openLineAbove(in text: String, selection: NSRange, indentStyle: EditorIndentStyle) -> SmartEditResult {
+        let ns = text as NSString
+        let safeLoc = min(max(0, selection.location), ns.length)
+        let lineRange = ns.lineRange(for: NSRange(location: safeLoc, length: 0))
+        let lineText = ns.substring(with: lineRange)
+        let indent = leadingWhitespace(of: lineText)
+        let insertion = indent + "\n"
+        return SmartEditResult(
+            replaceRange: NSRange(location: lineRange.location, length: 0),
+            replacement: insertion,
+            newSelection: NSRange(location: lineRange.location + indent.utf16.count, length: 0)
+        )
+    }
+
+    /// IDEA/VS Code Smart Home: toggles between first non-whitespace character on the line and column 0.
+    static func smartHomeLocation(in text: String, cursorUTF16: Int) -> Int {
+        let ns = text as NSString
+        let safeLoc = min(max(0, cursorUTF16), ns.length)
+        let lineRange = ns.lineRange(for: NSRange(location: safeLoc, length: 0))
+        let lineText = ns.substring(with: lineRange)
+        let indentLen = leadingWhitespace(of: lineText).utf16.count
+        let firstNonWS = lineRange.location + indentLen
+        if safeLoc == firstNonWS {
+            return lineRange.location
+        }
+        return firstNonWS
+    }
 }

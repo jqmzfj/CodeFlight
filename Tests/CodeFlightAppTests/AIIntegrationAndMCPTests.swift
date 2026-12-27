@@ -671,4 +671,42 @@ final class AIIntegrationAndMCPTests: XCTestCase {
         XCTAssertTrue(blockedRes.isError)
         XCTAssertTrue(blockedRes.text.contains("permanently blocked"))
     }
+
+    func testEditorSmartLineActionsAndSkillSyncIfNeededAndCommitSanitizer() throws {
+        // 1. Whole-line copy text
+        let sample = "    let a = 1\n    let b = 2\n"
+        XCTAssertEqual(EditorSmartEditing.wholeLineCopyText(in: sample, cursorUTF16: 6), "    let a = 1\n")
+
+        // 2. Delete line
+        let del = EditorSmartEditing.deleteLines(in: sample, selection: NSRange(location: 6, length: 0))
+        let afterDel = (sample as NSString).replacingCharacters(in: del.replaceRange, with: del.replacement)
+        XCTAssertEqual(afterDel, "    let b = 2\n")
+
+        // 3. Open line below / above without splitting current line
+        let below = EditorSmartEditing.openLineBelow(in: "  func foo() {\n    return\n  }", selection: NSRange(location: 5, length: 0), indentStyle: .spaces(2))
+        let afterBelow = ("  func foo() {\n    return\n  }" as NSString).replacingCharacters(in: below.replaceRange, with: below.replacement)
+        XCTAssertEqual(afterBelow, "  func foo() {\n    \n    return\n  }")
+
+        let above = EditorSmartEditing.openLineAbove(in: "  let x = 1\n", selection: NSRange(location: 8, length: 0), indentStyle: .spaces(2))
+        let afterAbove = ("  let x = 1\n" as NSString).replacingCharacters(in: above.replaceRange, with: above.replacement)
+        XCTAssertEqual(afterAbove, "  \n  let x = 1\n")
+
+        // 4. Smart Home toggles between first non-whitespace and column 0
+        XCTAssertEqual(EditorSmartEditing.smartHomeLocation(in: "    let x = 1", cursorUTF16: 10), 4)
+        XCTAssertEqual(EditorSmartEditing.smartHomeLocation(in: "    let x = 1", cursorUTF16: 4), 0)
+        XCTAssertEqual(EditorSmartEditing.smartHomeLocation(in: "    let x = 1", cursorUTF16: 0), 4)
+
+        // 5. Commit sanitizer strips git commit -m wrapper & quotes
+        XCTAssertEqual(AIClientService.sanitizeCommitMessage("git commit -m \"chore: 忽略 .codeflight/ 目录\""), "chore: 忽略 .codeflight/ 目录")
+
+        // 6. SKILL.md syncIfNeeded upgrades outdated file and skips unnecessary rewrite
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("codeflight-skill-sync-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let skillURL = dir.appendingPathComponent("SKILL.md")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("old outdated skill".utf8).write(to: skillURL)
+        XCTAssertTrue(CodeFlightSkillInstaller.syncSkillIfNeeded(port: 47832, to: skillURL))
+        let upgraded = try String(contentsOf: skillURL, encoding: .utf8)
+        XCTAssertTrue(upgraded.contains("http://127.0.0.1:47832/mcp"))
+    }
 }

@@ -424,6 +424,9 @@ struct ProjectTextSearchSheet: View {
         .frame(minWidth: 700, idealWidth: 780, maxWidth: .infinity, minHeight: 460, idealHeight: 540)
         .resizableSheet(minimumWidth: 660, minimumHeight: 420, language: model.language)
         .onAppear {
+            if query.isEmpty, let seed = EditorTextView.activeSelectedSearchSeed() {
+                query = seed
+            }
             DispatchQueue.main.async { queryFocused = true }
         }
         .task(id: "\(query)|\(caseSensitive)|\(isRegex)|\(fileGlob)") {

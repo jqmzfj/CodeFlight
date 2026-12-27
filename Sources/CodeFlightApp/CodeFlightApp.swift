@@ -11,7 +11,10 @@ struct CodeFlightApp: App {
     var body: some Scene {
         WindowGroup("CodeFlight") {
             WorkbenchView(model: model)
-                .onAppear { appDelegate.model = model }
+                .onAppear {
+                    appDelegate.model = model
+                    ProjectWindowManager.shared.primaryModel = model
+                }
                 .background(WorkbenchWindowMinimumSize(minimum: NSSize(width: 1120, height: 720)))
                 .frame(minWidth: 1120, minHeight: 720)
         }
@@ -28,10 +31,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var isTerminating = false
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard model?.canLeaveConflict() != false, model?.canLeaveUnsavedEdits() != false else { return .terminateCancel }
+        guard ProjectWindowManager.shared.canTerminateAll() else { return .terminateCancel }
         if isTerminating { return .terminateLater }
         guard model?.confirmSheetQuit?() != false else { return .terminateCancel }
         model?.prepareForTermination()
-        guard CommandRunner.hasRunningCommands || model?.terminals.hasSessions == true else { return .terminateNow }
+        ProjectWindowManager.shared.prepareAllForTermination()
+        let hasDetachedTerminals = ProjectWindowManager.shared.detachedModels.contains { $0.terminals.hasSessions }
+        guard CommandRunner.hasRunningCommands || model?.terminals.hasSessions == true || hasDetachedTerminals else { return .terminateNow }
         isTerminating = true
         CommandRunner.stopAll()
         model?.mcpServer.stop()
@@ -46,8 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         DiagnosticLogger.shared.installUncaughtExceptionHandler()
-        NSWindow.allowsAutomaticWindowTabbing = false
-
+        NSWindow.allowsAutomaticWindowTabbing = true
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -3296,10 +3301,22 @@ final class SplitDividerView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
-    override func mouseEntered(with event: NSEvent) { hovering = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovering = false; needsDisplay = true }
+    private var activeCursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
+    override func mouseEntered(with event: NSEvent) {
+        hovering = true
+        activeCursor.set()
+        needsDisplay = true
+    }
+    override func mouseExited(with event: NSEvent) {
+        hovering = false
+        NSCursor.arrow.set()
+        needsDisplay = true
+    }
+    override func cursorUpdate(with event: NSEvent) {
+        activeCursor.set()
+    }
     override func keyDown(with event: NSEvent) {
         let step: CGFloat = event.modifierFlags.contains(.shift) ? 24 : 4
         let direction: CGFloat
@@ -3315,15 +3332,15 @@ final class SplitDividerView: NSView {
         axis == .vertical ? NSSize(width: SplitSizing.divider, height: NSView.noIntrinsicMetric) : NSSize(width: NSView.noIntrinsicMetric, height: SplitSizing.divider)
     }
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: axis == .vertical ? .resizeLeftRight : .resizeUpDown)
+        addCursorRect(bounds, cursor: activeCursor)
     }
     override func draw(_ dirtyRect: NSRect) {
-        if hovering {
+        if hovering || start != nil {
             let line = axis == .vertical
-                ? NSRect(x: bounds.midX - 0.5, y: 0, width: 1, height: bounds.height)
-                : NSRect(x: 0, y: bounds.midY - 0.5, width: bounds.width, height: 1)
-            NSColor.controlAccentColor.withAlphaComponent(0.35).setFill()
-            line.fill()
+                ? NSRect(x: bounds.midX - 1.0, y: 4, width: 2, height: max(0, bounds.height - 8))
+                : NSRect(x: 4, y: bounds.midY - 1.0, width: max(0, bounds.width - 8), height: 2)
+            NSColor.controlAccentColor.withAlphaComponent(start != nil ? 0.65 : 0.42).setFill()
+            NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
         }
     }
     override func mouseDown(with event: NSEvent) {
@@ -3623,7 +3640,48 @@ struct WorkbenchCommands: Commands {
             Button(Copy.t("打开 Git 日志", "Show Git Log", language: model.language)) { model.focusBottomTool(.gitTree) }
                 .disabled(model.selectedProjectID == nil)
         }
+        CommandGroup(after: .windowArrangement) {
+            Divider()
+            Button(Copy.t("将当前项目移到独立窗口", "Move Project to New Window", language: model.language)) {
+                if let project = model.selectedProject {
+                    ProjectWindowManager.shared.detach(project: project, from: model)
+                }
+            }
+            .disabled(model.projects.count <= 1 || model.selectedProject == nil)
+            Button(Copy.t("合并所有窗口", "Merge All Windows", language: model.language)) {
+                ProjectWindowManager.shared.mergeAllWindows()
+            }
+        }
         CommandMenu(Copy.t("编辑器", "Editor", language: model.language)) {
+            Button(Copy.t("切换行注释", "Toggle Line Comment", language: model.language)) {
+                NSApp.sendAction(#selector(EditorTextView.toggleLineCommentAction(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut("/", modifiers: .command).disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("向下复制当前行 / 选区", "Duplicate Line or Selection", language: model.language)) {
+                NSApp.sendAction(#selector(EditorTextView.duplicateLineAction(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut("d", modifiers: .command).disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("删除当前行", "Delete Line", language: model.language)) {
+                NSApp.sendAction(#selector(EditorTextView.deleteCurrentLinesAction(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut(.delete, modifiers: .command).disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("在下方另起新行", "Open Line Below", language: model.language)) {
+                NSApp.sendAction(#selector(EditorTextView.openLineBelowAction(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut(.return, modifiers: .shift).disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("在上方另起新行", "Open Line Above", language: model.language)) {
+                NSApp.sendAction(#selector(EditorTextView.openLineAboveAction(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut(.return, modifiers: [.command, .option]).disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("上移当前行", "Move Line Up", language: model.language)) {
+                NSApp.sendAction(#selector(EditorTextView.moveLinesUpAction(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut(.upArrow, modifiers: [.option, .shift]).disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("下移当前行", "Move Line Down", language: model.language)) {
+                NSApp.sendAction(#selector(EditorTextView.moveLinesDownAction(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut(.downArrow, modifiers: [.option, .shift]).disabled(!model.shouldUseInlineEditor)
+            Divider()
             Button(Copy.t("查找并替换…", "Find and Replace…", language: model.language)) { model.openReplaceRequest = UUID() }
                 .keyboardShortcut("f", modifiers: [.command, .option]).disabled(!model.shouldUseInlineEditor)
             Button(Copy.t("跳转行号…", "Go to Line…", language: model.language)) { model.showGoToLineSheet = true }

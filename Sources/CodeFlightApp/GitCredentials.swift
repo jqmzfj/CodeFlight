@@ -29,12 +29,12 @@ struct GitCredentialsFields: View {
     @State private var expanded = false
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: language) }
     var body: some View {
-        DisclosureGroup(text("HTTP 身份验证（可选）", "HTTP authentication (optional)"), isExpanded: $expanded) {
+        FullRowDisclosure(isExpanded: $expanded, title: text("HTTP 身份验证（可选）", "HTTP authentication (optional)")) {
             VStack(alignment: .leading, spacing: 8) {
                 TextField(text("用户名", "Username"), text: $credentials.username).textFieldStyle(.roundedBorder)
                 SecureField(text("密码或访问令牌", "Password or access token"), text: $credentials.secret).textFieldStyle(.roundedBorder)
                 Text(text("仅本次使用，不保存。留空则使用本机 Git 凭据或 SSH 配置。", "Used for this operation only. Leave blank to use local Git credentials or SSH.")).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }.padding(.top, 8)
-        }.font(.system(size: 11))
+        }
     }
 }

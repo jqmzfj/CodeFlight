@@ -162,6 +162,9 @@ struct WorkbenchWindowMinimumSize: NSViewRepresentable {
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            if let window {
+                ProjectWindowManager.configureNativeTabbing(for: window)
+            }
             applyMinimumIfNeeded()
         }
 

@@ -327,29 +327,60 @@ enum AIClientService {
         let styleInstruction: String
         switch config.commitStyle {
         case .chineseConcise:
-            styleInstruction = "请输出一条简洁准确的中文 Git 提交说明（不超过 60 字），不加引号、不加 Markdown 代码块、不加多余解释。"
+            styleInstruction = """
+            严格遵循以下格式要求：
+            1. 必须使用「英文类型前缀 + 英文冒号 + 空格 + 中文摘要」格式：`<type>: <中文摘要>`，**绝对禁止在 type 后加 `(scope)` 括号**。
+            2. `<type>` 仅限以下之一：`feat`（新功能）、`fix`（修复）、`refactor`（重构）、`perf`（性能）、`style`（样式/格式）、`docs`（文档）、`test`（测试）、`build`（构建/依赖）、`chore`（杂项/配置）。
+            3. 示例：`chore: 忽略 .codeflight/ 目录`、`fix: 修复 MCP 状态灯未实时刷新问题`。
+            4. 单点小改动只输出 1 行标题（不超过 50 字，末尾不加句号）；若涉及多模块较大改动，输出「首行标题 + 空行 + 2~4 条简洁要点（以 `- ` 开头）」。
+            5. 仅输出纯提交正文：严禁包含 `git commit -m`、引号、Markdown 代码块（```）或任何额外解释。
+            """
         case .conventional:
-            styleInstruction = "Output a concise Conventional Commit message (e.g. feat(scope): summary or fix: summary). Return ONLY the commit message without markdown fences or quotes."
+            styleInstruction = """
+            Follow these rules strictly:
+            1. Use `<type>: <concise imperative summary>` WITHOUT `(scope)` parentheses.
+            2. `<type>` must be one of: feat, fix, refactor, perf, style, docs, test, build, chore.
+            3. Keep the subject <= 60 characters without a trailing period. For large multi-area changes, add a blank line followed by 2-4 brief `- ` bullet points.
+            4. Return ONLY plain commit message text (no `git commit -m`, no quotes, no markdown fences, no commentary).
+            """
         case .custom:
             let custom = config.customCommitPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            styleInstruction = custom.isEmpty ? "输出简洁准确的 Git 提交说明，仅返回提交说明正文。" : custom
+            styleInstruction = custom.isEmpty
+                ? "使用 `<type>: <简明摘要>`（不加括号）输出纯文本 Git 提交说明，不加引号、不加 Markdown 代码块。"
+                : custom
         }
-        let system = "你是一位资深软件工程师，负责根据 Git diff 生成精准的提交说明。\(styleInstruction)"
+        let system = "你是一位严谨的资深软件工程师，负责根据 Git diff 生成规范的提交说明。\n\(styleInstruction)"
         let raw = try await complete(system: system, user: "以下是本次待提交的代码变更 Diff：\n\n\(clipped)", tier: .fast, config: config)
-        return stripCodeFence(raw)
+        return sanitizeCommitMessage(raw)
+    }
+
+    static func sanitizeCommitMessage(_ raw: String) -> String {
+        var text = stripCodeFence(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("git commit -m ") {
+            text = String(text.dropFirst("git commit -m ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if (text.hasPrefix("\"") && text.hasSuffix("\"")) || (text.hasPrefix("'") && text.hasSuffix("'")) {
+            text = String(text.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
     }
 
     static func reviewPreCommitDiff(diff: String, tier: AIModelTier = .primary, config: AIConfiguration, language: AppLanguage) async throws -> [AICodeReviewIssue] {
         let filtered = filterNoisyDiff(diff)
         let clipped = String((filtered.isEmpty ? diff : filtered).prefix(24_000))
+        let langRule = language == .english ? "Write title and detail in concise English." : "title 和 detail 必须使用简明中文。"
         let system = """
-        你是一位严谨的高级代码审查专家。请审查用户提供的 Git Diff，只报告真正值得关注的隐患：
-        1. 明显 Bug、空指针/越界、竞态、资源泄漏
-        2. 安全风险（硬编码密钥、SQL/命令注入、权限绕过）
-        3. 遗留调试代码（console.log / dd / print / 测试地址）或误删重要逻辑
-        请严格输出 JSON 数组（不要输出 JSON 之外的多余说明），每项格式：
-        [{"severity":"high|medium|low","file":"相对路径","line":行号或null,"title":"一句话问题标题","detail":"简明原因与修改建议"}]
-        如果没有发现问题，返回 []。
+        你是一位严谨的高级代码风险审查专家。请审查用户提供的 Git Diff，**只报告真正有风险的问题**：
+        1. 明显 Bug、空指针/越界、竞态、资源/内存泄漏
+        2. 安全风险（硬编码密钥、SQL/命令注入、越权、路径穿越）
+        3. 遗留调试代码（console.log / dd / print / 测试硬编码地址）或误删重要业务逻辑
+        降噪红线（严格遵守）：
+        - 不要报告代码风格、命名偏好、缺少注释等琐碎建议。
+        - 你只能看到局部 Diff，缺少其他文件上下文时不要凭空臆测报错，宁缺毋滥。
+        输出格式（严格 JSON 数组，不要输出 JSON 之外的任何说明）：
+        [{"severity":"high|medium|low","file":"Diff 中的精确相对路径","line":改动后新文件的行号或null,"title":"一句话问题标题（纯文本，严禁使用 **、`、### 等 Markdown 符号）","detail":"简明原因与修改建议（纯文本，严禁使用 **、### 等 Markdown 符号）"}]
+        \(langRule)
+        如果没有发现真正值得关注的风险，严格返回 []。
         """
         let raw = try await complete(system: system, user: clipped, tier: tier, config: config)
         return parseReviewIssues(raw)
@@ -379,14 +410,18 @@ enum AIClientService {
         base: String?,
         ours: String,
         theirs: String,
-        config: AIConfiguration
+        config: AIConfiguration,
+        language: AppLanguage = .chinese
     ) async throws -> AIConflictSuggestion {
+        let langRule = language == .english ? "Write oursIntent, theirsIntent, and reason in concise plain English (<= 30 words each, no markdown)." : "oursIntent、theirsIntent、reason 必须使用简明中文纯文本（每项不超过 40 字，严禁使用 **、### 等 Markdown 符号）。"
         let system = """
         你是一位极其谨慎的资深 Git 冲突分析专家。请分析本地版本（Ours）、远程版本（Theirs）与共同祖先（Base，如有），并判断冲突性质：
         - 只有纯粹的机械/非业务冲突（如双方各自新增互不干扰的 import、独立函数、注释/格式调整，且合并结果 100% 确定无业务语义矛盾）才能标记 conflictType="mechanical" 且 needsHumanDecision=false。
-        - 只要涉及业务逻辑分歧（如同一公式/条件/权限/配置值/文案被双方改成不同含义，或缺乏其他文件上下文无法确定取舍），必须标记 conflictType="business" 且 needsHumanDecision=true，绝不允许擅自猜测。
+        - 只要涉及业务逻辑分歧（如同一公式/条件/权限/配置值/文案被双方改成不同含义，或缺乏其他文件上下文无法确定取舍），必须标记 conflictType="business" 且 needsHumanDecision=true，且 mergedCode 必须为空字符串 ""，绝不允许擅自猜测。
+        - 若为机械冲突给出 mergedCode，必须严格保留原有缩进与换行风格，且绝不能包含 <<<<<<< ======= >>>>>>> 冲突标记。
+        \(langRule)
         严格返回 JSON 对象（不要多余说明）：
-        {"oursIntent":"一句话说明本地修改意图","theirsIntent":"一句话说明远程修改意图","conflictType":"mechanical|business","needsHumanDecision":true或false,"reason":"简明说明为何可安全合并或为何必须人工拍板","mergedCode":"建议合并代码（若必须人工拍板可留空字符串，绝不能包含 <<<<<<< ======= >>>>>>> 冲突标记）"}
+        {"oursIntent":"本地修改意图","theirsIntent":"远程修改意图","conflictType":"mechanical|business","needsHumanDecision":true或false,"reason":"可安全合并或必须人工拍板的依据","mergedCode":"机械合并后的代码，业务冲突时必须为空字符串"}
         """
         var prompt = "文件：\(file)\n"
         if let base, !base.isEmpty { prompt += "\n--- 共同祖先 (Base) ---\n\(String(base.prefix(6000)))\n" }
@@ -456,23 +491,47 @@ enum AIClientService {
         return parts.joined(separator: "\n")
     }
 
-    static func diagnoseRunLog(command: String, output: String, tier: AIModelTier = .primary, config: AIConfiguration) async throws -> String {
+    static func diagnoseRunLog(command: String, output: String, tier: AIModelTier = .primary, config: AIConfiguration, language: AppLanguage = .chinese) async throws -> String {
         let tail = String(output.suffix(10_000))
-        let system = "你是一位全栈排障专家（熟悉 React/Vue/Node/Go/PHP/Java）。请根据运行命令和日志输出，用简洁中文给出：1) 核心报错原因；2) 具体排查与修复步骤。"
+        let system: String
+        if language == .english {
+            system = """
+            You are a senior full-stack troubleshooting expert (React/Vue/Node/Go/PHP/Java).
+            Analyze the run command and trailing logs and respond in clean Markdown with these exact sections:
+            ### Root Cause
+            ### Key Clues
+            ### Fix Steps
+            If the logs show the service started or ran normally with no errors, explicitly state that no error was found—never fabricate problems.
+            """
+        } else {
+            system = """
+            你是一位全栈排障专家（熟悉 React/Vue/Node/Go/PHP/Java）。请根据运行命令和日志输出，使用清晰简洁的 Markdown 格式按以下固定小节回答：
+            ### 核心原因
+            ### 定位线索
+            ### 修复步骤
+            注意：如果日志显示服务已正常启动且没有报错或异常堆栈，请直接明确说明「当前日志未发现报错，服务运行正常」，严禁硬编故障。
+            """
+        }
         let user = "运行命令：\(command)\n\n运行日志末尾：\n\(tail)"
         return try await complete(system: system, user: user, tier: tier, config: config)
     }
 
-    static func summarizeCommits(title: String, commitsText: String, kind: AISummaryKind, config: AIConfiguration) async throws -> String {
+    static func summarizeCommits(title: String, commitsText: String, kind: AISummaryKind, config: AIConfiguration, language: AppLanguage = .chinese) async throws -> String {
         let clipped = String(commitsText.prefix(16_000))
         let role: String
         switch kind {
         case .changelog:
-            role = "请根据以下 Git 提交记录整理一份清晰、面向发版的中文 Changelog（按「新增 / 优化 / 修复」分类）。"
+            role = language == .english
+                ? "Summarize the following Git commits into a clean release Changelog in standard Markdown grouped by `### Added`, `### Improved`, `### Fixed`. Merge duplicate/trivial commits, ignore pure merge commits, and omit empty sections."
+                : "请根据以下 Git 提交记录整理一份清晰的发版说明（标准 Markdown 格式，按 `### 新增` / `### 优化` / `### 修复` 分类）。要求：合并同类零碎提交、忽略无意义的 Merge/WIP 记录、没有内容的分类不要输出空标题。"
         case .prDescription:
-            role = "请根据以下 Git 提交记录生成一份规范的 PR / 合并请求说明（包含：变更背景、主要改动点、测试建议）。"
+            role = language == .english
+                ? "Generate a concise Pull Request description in standard Markdown with sections `## Background`, `## Key Changes`, `## Verification Suggestions`. Never fabricate test runs not evidenced in the commits."
+                : "请根据以下 Git 提交记录生成一份规范的 PR / 合并请求说明（标准 Markdown 格式），包含 `## 变更背景`、`## 主要改动`、`## 验证建议` 三个小节。要求简明准确，禁止编造提交记录中不存在的测试结论。"
         case .dailyReport:
-            role = "请根据以下 Git 提交记录总结一份精炼的中文工作汇报/日报条目，突出产出与业务价值。"
+            role = language == .english
+                ? "Summarize the following Git commits into concise plain-text work report bullet points grouped by feature/outcome. Strictly plain text ONLY: NEVER use Markdown syntax such as #, ##, **, backticks, or raw commit hashes."
+                : "请根据以下 Git 提交记录总结一份精炼的中文工作汇报/日报条目，按业务模块合并去重，突出实际产出。**严格纯文本输出**：绝对禁止使用 `#`、`##`、`###`、`**`、反引号（`）等任何 Markdown 符号，不要照抄 commit hash，直接使用 `1. ` 或 `• ` 编号条目，方便直接粘贴到钉钉/飞书/微信。"
         }
         return try await complete(system: role, user: "范围：\(title)\n\n\(clipped)", tier: .fast, config: config)
     }

@@ -86,7 +86,9 @@ struct WorkbenchView: View {
         ZStack {
             backgroundView
             VStack(alignment: .leading, spacing: 0) {
-                projectTabs
+                if model.projects.count > 1 {
+                    projectTabs
+                }
                 HStack(spacing: 0) {
                     toolRail
                     SplitDivider(axis: .vertical, dimension: $toolRailWidth, range: 36...72,
@@ -114,6 +116,7 @@ struct WorkbenchView: View {
             }
         }
         .background(WorkbenchWindowAnchor(theme: model.theme).frame(width: 0, height: 0))
+        .navigationTitle(model.selectedProject?.name ?? "CodeFlight")
         .preferredColorScheme(model.theme.colorScheme)
         .toolbarRole(.editor)
         .toolbar { workbenchToolbar }
@@ -148,6 +151,9 @@ struct WorkbenchView: View {
         .sheet(item: $model.pushRejectedContext) { context in GitPushRejectedSheet(model: model, context: context) }
         .onChange(of: model.openReplaceRequest) { _ in
             guard canSearchPreview, model.shouldUseInlineEditor else { return }
+            if let seed = EditorTextView.activeSelectedSearchSeed() {
+                editorSearch = seed
+            }
             showEditorSearch = true
             showEditorReplace = true
             editorReplaceStatus = nil
@@ -266,6 +272,15 @@ struct WorkbenchView: View {
                 .frame(width: 1, height: 14)
                 .padding(.horizontal, 4)
             RunToolbar(model: model)
+            if model.projects.count <= 1 {
+                Button { model.addProject() } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                .buttonStyle(WorkbenchIconButtonStyle(size: 26, cornerRadius: 6))
+                .accessibilityLabel(Copy.t("打开项目", "Open project", language: model.language))
+                .help(Copy.t("打开新项目 ⌘O", "Open another project ⌘O", language: model.language))
+            }
         }
         ToolbarItem(placement: .principal) {
             // Unified Xcode-style Activity Bar pill: project + branch in one clean surface
@@ -466,11 +481,15 @@ struct WorkbenchView: View {
                                     project: project,
                                     active: isActive,
                                     showTrailingDivider: showTrailingDivider,
+                                    canDetach: model.projects.count > 1,
                                     language: model.language,
                                     onSelect: { model.selectProject(project) },
                                     onClose: { model.closeProject(project.id) },
                                     onReveal: {
                                         NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.path)])
+                                    },
+                                    onDetach: {
+                                        ProjectWindowManager.shared.detach(project: project, from: model)
                                     }
                                 )
                                 .frame(width: tabWidth)
@@ -1013,6 +1032,9 @@ struct WorkbenchView: View {
             }
             Button {
                 guard canSearchPreview else { return }
+                if let seed = EditorTextView.activeSelectedSearchSeed() {
+                    editorSearch = seed
+                }
                 if showEditorSearch { editorSearchFocused = true } else { showEditorSearch = true }
             } label: { Image(systemName: "magnifyingglass").font(.system(size: 11)) }
                 .buttonStyle(WorkbenchIconButtonStyle())
@@ -1399,10 +1421,12 @@ struct ProjectTab: View {
     let project: Project
     let active: Bool
     var showTrailingDivider: Bool = false
+    var canDetach: Bool = false
     let language: AppLanguage
     let onSelect: () -> Void
     let onClose: () -> Void
     let onReveal: () -> Void
+    var onDetach: (() -> Void)? = nil
     @State private var hovering = false
 
     var body: some View {
@@ -1461,8 +1485,20 @@ struct ProjectTab: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture { onSelect() }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 24)
+                .onEnded { value in
+                    if canDetach, abs(value.translation.height) > 48, abs(value.translation.height) > abs(value.translation.width) * 1.4 {
+                        onDetach?()
+                    }
+                }
+        )
         .help(project.path)
         .contextMenu {
+            if canDetach, let onDetach {
+                Button(Copy.t("移到独立窗口", "Move to New Window", language: language), action: onDetach)
+                Divider()
+            }
             Button(Copy.t("在 Finder 中显示", "Reveal in Finder", language: language), action: onReveal)
             Divider()
             Button(Copy.t("关闭项目", "Close Project", language: language), action: onClose)

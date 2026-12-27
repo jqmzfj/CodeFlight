@@ -8,6 +8,7 @@ struct GitChangeSelection: Hashable {
 
 struct GitChangesPanel: View {
     @ObservedObject var model: WorkbenchModel
+    @Environment(\.colorScheme) private var colorScheme
     @State private var showStashSheet = false
     @State private var showAmendSheet = false
     @State private var isAmending = false
@@ -392,75 +393,103 @@ struct GitChangesPanel: View {
     }
 
     private var changesList: some View {
-        List(selection: $selection) {
-            if !conflicted.isEmpty {
-                groupHeaderView(
-                    title: "\(text("冲突", "Conflicts"))  \(conflicted.count) \(text("个文件", "files"))",
-                    count: conflicted.count,
-                    expanded: $conflictsExpanded,
-                    items: conflicted,
-                    staged: false
-                )
-                .listRowSeparator(.hidden)
-                if conflictsExpanded {
-                    ForEach(conflicted) { change in
-                        GitChangeRowView(
-                            change: change,
-                            staged: false,
-                            checked: false,
-                            model: model,
-                            onToggleChecked: {},
-                            onOpenWorkingFile: { openWorkingFile(change) },
-                            onPerformAction: { perform($0, clicked: change, staged: false) },
-                            actionTitle: { actionTitle($0, clicked: change, staged: false) }
-                        )
-                        .tag(GitChangeSelection(path: change.path, staged: false))
-                        .listRowSeparator(.hidden)
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 2) {
+                if !conflicted.isEmpty {
+                    groupHeaderView(
+                        title: "\(text("冲突", "Conflicts"))  \(conflicted.count) \(text("个文件", "files"))",
+                        count: conflicted.count,
+                        expanded: $conflictsExpanded,
+                        items: conflicted,
+                        staged: false
+                    )
+                    if conflictsExpanded {
+                        ForEach(conflicted) { change in
+                            let key = GitChangeSelection(path: change.path, staged: false)
+                            selectableChangeRow(change: change, key: key, staged: false, checked: false, showDirectory: true, leading: 14) { }
+                        }
                     }
                 }
-            }
 
-            let modifiedFiles = model.gitChanges.filter { !$0.isConflicted && $0.state != "??" && matches($0) }
-            if !modifiedFiles.isEmpty {
-                groupHeaderView(
-                    title: "\(text("更改", "Changes"))  \(modifiedFiles.count) \(text("个文件", "files"))",
-                    count: modifiedFiles.count,
-                    expanded: $modifiedExpanded,
-                    items: modifiedFiles,
-                    staged: false
-                )
-                .listRowSeparator(.hidden)
-                if modifiedExpanded {
-                    changeRows(modifiedFiles, forceUnstaged: false)
+                let modifiedFiles = model.gitChanges.filter { !$0.isConflicted && $0.state != "??" && matches($0) }
+                if !modifiedFiles.isEmpty {
+                    groupHeaderView(
+                        title: "\(text("更改", "Changes"))  \(modifiedFiles.count) \(text("个文件", "files"))",
+                        count: modifiedFiles.count,
+                        expanded: $modifiedExpanded,
+                        items: modifiedFiles,
+                        staged: false
+                    )
+                    if modifiedExpanded {
+                        changeRows(modifiedFiles, forceUnstaged: false)
+                    }
+                }
+
+                if !untracked.isEmpty {
+                    groupHeaderView(
+                        title: "\(text("未进行版本管理的文件", "Unversioned Files"))  \(untracked.count) \(text("个文件", "files"))",
+                        count: untracked.count,
+                        expanded: $untrackedExpanded,
+                        items: untracked,
+                        staged: false
+                    )
+                    if untrackedExpanded {
+                        changeRows(untracked, forceUnstaged: false)
+                    }
+                }
+
+                if modifiedFiles.isEmpty && untracked.isEmpty && conflicted.isEmpty {
+                    Text(text("没有匹配的文件", "No matching files"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                 }
             }
-
-            if !untracked.isEmpty {
-                groupHeaderView(
-                    title: "\(text("未进行版本管理的文件", "Unversioned Files"))  \(untracked.count) \(text("个文件", "files"))",
-                    count: untracked.count,
-                    expanded: $untrackedExpanded,
-                    items: untracked,
-                    staged: false
-                )
-                .listRowSeparator(.hidden)
-                if untrackedExpanded {
-                    changeRows(untracked, forceUnstaged: false)
-                }
-            }
-
-            if modifiedFiles.isEmpty && untracked.isEmpty && conflicted.isEmpty {
-                Text(text("没有匹配的文件", "No matching files")).font(.caption).foregroundStyle(.secondary)
-            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 6)
         }
-        .listStyle(.inset)
-        .scrollContentBackground(.hidden)
-        .padding(.horizontal, -10)
-        .padding(.vertical, 3)
         .background {
             Button(action: toggleSelected) { EmptyView() }
                 .keyboardShortcut(.space, modifiers: [])
                 .opacity(0)
+        }
+    }
+
+    private func selectableChangeRow(
+        change: GitChange,
+        key: GitChangeSelection,
+        staged: Bool,
+        checked: Bool,
+        showDirectory: Bool,
+        leading: CGFloat,
+        onToggleChecked: @escaping () -> Void
+    ) -> some View {
+        let isSelected = selection.contains(key)
+        let selectionFill = Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14)
+        return GitChangeRowView(
+            change: change,
+            staged: staged,
+            checked: checked,
+            showDirectory: showDirectory,
+            model: model,
+            onToggleChecked: onToggleChecked,
+            onOpenWorkingFile: { openWorkingFile(change) },
+            onPerformAction: { perform($0, clicked: change, staged: staged) },
+            actionTitle: { actionTitle($0, clicked: change, staged: staged) }
+        )
+        .padding(.leading, leading)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isSelected ? selectionFill : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if NSEvent.modifierFlags.contains(.command) {
+                if selection.contains(key) { selection.remove(key) } else { selection.insert(key) }
+            } else {
+                selection = [key]
+            }
         }
     }
 
@@ -491,42 +520,34 @@ struct GitChangesPanel: View {
                     }
                     .padding(.leading, 14)
                     .frame(height: 18)
-                    .listRowSeparator(.hidden)
                 }
                 ForEach(dirItems) { change in
                     let isStaged = forceUnstaged ? false : change.isStaged
-                    GitChangeRowView(
+                    let key = GitChangeSelection(path: change.path, staged: isStaged)
+                    selectableChangeRow(
                         change: change,
+                        key: key,
                         staged: isStaged,
                         checked: isChecked(change),
                         showDirectory: false,
-                        model: model,
-                        onToggleChecked: { setChecked(!isChecked(change), for: change) },
-                        onOpenWorkingFile: { openWorkingFile(change) },
-                        onPerformAction: { perform($0, clicked: change, staged: isStaged) },
-                        actionTitle: { actionTitle($0, clicked: change, staged: isStaged) }
+                        leading: dir == "." ? 14 : 24,
+                        onToggleChecked: { setChecked(!isChecked(change), for: change) }
                     )
-                    .padding(.leading, dir == "." ? 16 : 26)
-                    .tag(GitChangeSelection(path: change.path, staged: isStaged))
-                    .listRowSeparator(.hidden)
                 }
             }
         } else {
             ForEach(items) { change in
                 let isStaged = forceUnstaged ? false : change.isStaged
-                GitChangeRowView(
+                let key = GitChangeSelection(path: change.path, staged: isStaged)
+                selectableChangeRow(
                     change: change,
+                    key: key,
                     staged: isStaged,
                     checked: isChecked(change),
-                    model: model,
-                    onToggleChecked: { setChecked(!isChecked(change), for: change) },
-                    onOpenWorkingFile: { openWorkingFile(change) },
-                    onPerformAction: { perform($0, clicked: change, staged: isStaged) },
-                    actionTitle: { actionTitle($0, clicked: change, staged: isStaged) }
+                    showDirectory: true,
+                    leading: 14,
+                    onToggleChecked: { setChecked(!isChecked(change), for: change) }
                 )
-                .padding(.leading, 16)
-                .tag(GitChangeSelection(path: change.path, staged: isStaged))
-                .listRowSeparator(.hidden)
             }
         }
     }
@@ -581,8 +602,14 @@ struct GitChangesPanel: View {
             }
             .frame(width: 18, height: 18)
         }
-        .frame(height: 20)
+        .frame(height: 22)
+        .padding(.horizontal, 4)
         .contentShape(Rectangle())
+        .onTapGesture {
+            withAnimation(.easeInOut(duration: 0.14)) {
+                expanded.wrappedValue.toggle()
+            }
+        }
         .accessibilityElement(children: .contain)
     }
 

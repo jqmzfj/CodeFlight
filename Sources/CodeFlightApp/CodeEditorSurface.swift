@@ -599,6 +599,53 @@ final class EditorGutterView: NSView {
         }
     }
 
+    private var dragAnchorLineRange: NSRange?
+
+    private func lineRange(at windowPoint: NSPoint) -> NSRange? {
+        guard let textView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else { return nil }
+        let localPoint = convert(windowPoint, from: nil)
+        let visibleRect = scrollView?.contentView.bounds ?? .zero
+        let textY = localPoint.y + visibleRect.minY - textView.textContainerInset.height
+        let charIndex = layoutManager.characterIndex(
+            for: NSPoint(x: 0, y: max(0, textY)),
+            in: textContainer,
+            fractionOfDistanceBetweenInsertionPoints: nil
+        )
+        let ns = textView.string as NSString
+        guard ns.length > 0 else { return NSRange(location: 0, length: 0) }
+        return ns.lineRange(for: NSRange(location: min(charIndex, ns.length - 1), length: 0))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let textView,
+              let range = lineRange(at: event.locationInWindow) else {
+            super.mouseDown(with: event)
+            return
+        }
+        textView.window?.makeFirstResponder(textView)
+        dragAnchorLineRange = range
+        textView.setSelectedRange(range)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let textView,
+              let anchor = dragAnchorLineRange,
+              let current = lineRange(at: event.locationInWindow) else {
+            super.mouseDragged(with: event)
+            return
+        }
+        let start = min(anchor.location, current.location)
+        let end = max(NSMaxRange(anchor), NSMaxRange(current))
+        textView.setSelectedRange(NSRange(location: start, length: end - start))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragAnchorLineRange = nil
+        super.mouseUp(with: event)
+    }
+
     private func drawLineNumber(_ number: Int, y: CGFloat, attrs: [NSAttributedString.Key: Any]) {
         let label = "\(number)" as NSString
         let size = label.size(withAttributes: attrs)
@@ -607,9 +654,22 @@ final class EditorGutterView: NSView {
 }
 
 final class EditorTextView: NSTextView {
+    private static let wholeLinePasteboardType = NSPasteboard.PasteboardType("com.codeflight.wholeLineCopy")
+
     var onSave: (() -> Void)?
     var editorLanguage: String = ""
     var indentStyle: EditorIndentStyle = .spaces(4)
+
+    /// Returns a clean single-line search seed from the active editor's current selection (for Cmd+F / Cmd+Shift+F).
+    static func activeSelectedSearchSeed() -> String? {
+        guard let tv = NSApp?.keyWindow?.firstResponder as? NSTextView else { return nil }
+        let range = tv.selectedRange()
+        guard range.length > 0, range.length <= 120 else { return nil }
+        let selected = (tv.string as NSString).substring(with: range)
+        guard !selected.contains("\n"), !selected.contains("\r") else { return nil }
+        let trimmed = selected.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? nil : selected
+    }
 
     private let completionPopup = EditorCompletionPopup()
     private var completionReplaceRange: NSRange?
@@ -791,6 +851,97 @@ final class EditorTextView: NSTextView {
         return super.resignFirstResponder()
     }
 
+    override func copy(_ sender: Any?) {
+        if selectedRange().length == 0 {
+            let line = EditorSmartEditing.wholeLineCopyText(in: string, cursorUTF16: selectedRange().location)
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(line, forType: .string)
+            pb.setString("1", forType: Self.wholeLinePasteboardType)
+            return
+        }
+        super.copy(sender)
+    }
+
+    override func cut(_ sender: Any?) {
+        guard isEditable else { return }
+        if selectedRange().length == 0 {
+            let line = EditorSmartEditing.wholeLineCopyText(in: string, cursorUTF16: selectedRange().location)
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(line, forType: .string)
+            pb.setString("1", forType: Self.wholeLinePasteboardType)
+            deleteCurrentLines()
+            return
+        }
+        super.cut(sender)
+    }
+
+    override func paste(_ sender: Any?) {
+        guard isEditable else { return }
+        let pb = NSPasteboard.general
+        if selectedRange().length == 0,
+           pb.string(forType: Self.wholeLinePasteboardType) == "1",
+           let line = pb.string(forType: .string), !line.isEmpty {
+            dismissCompletion()
+            let ns = string as NSString
+            let safeLoc = min(selectedRange().location, ns.length)
+            let lineRange = ns.lineRange(for: NSRange(location: safeLoc, length: 0))
+            let insertion = line.hasSuffix("\n") ? line : (line + "\n")
+            let edit = SmartEditResult(
+                replaceRange: NSRange(location: lineRange.location, length: 0),
+                replacement: insertion,
+                newSelection: NSRange(location: safeLoc + insertion.utf16.count, length: 0)
+            )
+            applySmartEdit(edit)
+            return
+        }
+        super.paste(sender)
+    }
+
+    override func moveToBeginningOfLine(_ sender: Any?) {
+        if !hasMarkedText() {
+            let target = EditorSmartEditing.smartHomeLocation(in: string, cursorUTF16: selectedRange().location)
+            setSelectedRange(NSRange(location: target, length: 0))
+            scrollRangeToVisible(NSRange(location: target, length: 0))
+            return
+        }
+        super.moveToBeginningOfLine(sender)
+    }
+
+    override func moveToLeftEndOfLine(_ sender: Any?) {
+        moveToBeginningOfLine(sender)
+    }
+
+    @objc func toggleLineCommentAction(_ sender: Any?) { toggleLineComment() }
+    @objc func duplicateLineAction(_ sender: Any?) { duplicateLineOrSelection() }
+    @objc func deleteCurrentLinesAction(_ sender: Any?) { deleteCurrentLines() }
+    @objc func openLineBelowAction(_ sender: Any?) { openLineBelow() }
+    @objc func openLineAboveAction(_ sender: Any?) { openLineAbove() }
+    @objc func moveLinesUpAction(_ sender: Any?) { moveSelectedLines(.up) }
+    @objc func moveLinesDownAction(_ sender: Any?) { moveSelectedLines(.down) }
+
+    func deleteCurrentLines() {
+        guard isEditable else { return }
+        dismissCompletion()
+        let edit = EditorSmartEditing.deleteLines(in: string, selection: selectedRange())
+        applySmartEdit(edit)
+    }
+
+    func openLineBelow() {
+        guard isEditable else { return }
+        dismissCompletion()
+        let edit = EditorSmartEditing.openLineBelow(in: string, selection: selectedRange(), indentStyle: indentStyle)
+        applySmartEdit(edit)
+    }
+
+    func openLineAbove() {
+        guard isEditable else { return }
+        dismissCompletion()
+        let edit = EditorSmartEditing.openLineAbove(in: string, selection: selectedRange(), indentStyle: indentStyle)
+        applySmartEdit(edit)
+    }
+
     func toggleLineComment() {
         dismissCompletion()
         if let edit = EditorSmartEditing.toggleLineComment(in: string, selection: selectedRange(), language: editorLanguage) {
@@ -913,6 +1064,18 @@ final class EditorTextView: NSTextView {
             }
             if flags == .command, key == "d" {
                 duplicateLineOrSelection()
+                return true
+            }
+            if (flags == .command && event.keyCode == 51) || (flags == [.command, .shift] && key == "k") {
+                deleteCurrentLines()
+                return true
+            }
+            if flags == .shift, (event.keyCode == 36 || event.keyCode == 76) {
+                openLineBelow()
+                return true
+            }
+            if flags == [.command, .option], (event.keyCode == 36 || event.keyCode == 76) {
+                openLineAbove()
                 return true
             }
             if flags == [.option, .shift], event.keyCode == 126 {

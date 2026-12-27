@@ -202,8 +202,8 @@ enum AICommitStyle: String, CaseIterable, Identifiable, Codable, Sendable {
 
     func title(_ language: AppLanguage) -> String {
         switch self {
-        case .chineseConcise: return Copy.t("中文精简", "Chinese Concise", language: language)
-        case .conventional: return "Conventional Commits (feat/fix)"
+        case .chineseConcise: return Copy.t("中文规范 (feat: 摘要)", "Standard (feat: summary)", language: language)
+        case .conventional: return "English Conventional (feat: summary)"
         case .custom: return Copy.t("自定义模板", "Custom Prompt", language: language)
         }
     }
@@ -477,6 +477,17 @@ enum CodeFlightSkillInstaller {
             DiagnosticLogger.shared.logError(category: "mcp.skill", message: "Failed to write SKILL.md: \(error.localizedDescription)")
             return false
         }
+    }
+
+    /// Writes `SKILL.md` only when missing or outdated compared to the current version template,
+    /// combining auto-upgrade with self-healing while avoiding redundant disk writes.
+    @discardableResult
+    static func syncSkillIfNeeded(port: Int, to targetURL: URL = defaultSkillURL) -> Bool {
+        let expected = renderSkillMarkdown(port: port)
+        if let existing = try? String(contentsOf: targetURL, encoding: .utf8), existing == expected {
+            return true
+        }
+        return installSkill(port: port, to: targetURL)
     }
 
     static func autoConnectPrompt(port: Int, token: String, language: AppLanguage) -> String {

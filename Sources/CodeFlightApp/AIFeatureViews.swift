@@ -42,38 +42,19 @@ struct AISettingsSection: View {
                     HStack(spacing: 6) {
                         Text(text("快捷预设：", "Presets:")).font(.system(size: 11)).foregroundStyle(.secondary)
                         presetButton("DeepSeek") {
-                            model.aiConfig.provider = .openAICompatible
-                            model.aiConfig.baseURL = "https://api.deepseek.com/v1"
-                            model.aiConfig.primaryModel = "deepseek-flash"
-                            model.aiConfig.reasoningSlot.model = "deepseek-v4-pro"
-                            model.aiConfig.reasoningSlot.reusePrimaryEndpoint = true
-                            model.saveAIConfiguration()
+                            applyPreset(provider: .openAICompatible, baseURL: "https://api.deepseek.com/v1", primaryModel: "deepseek-flash", fastModel: "", reasoningModel: "deepseek-v4-pro")
                         }
                         presetButton("OpenAI") {
-                            model.aiConfig.provider = .openAICompatible
-                            model.aiConfig.baseURL = "https://api.openai.com/v1"
-                            model.aiConfig.primaryModel = "gpt-4.1"
-                            model.aiConfig.fastSlot.model = "gpt-4o-mini"
-                            model.aiConfig.fastSlot.reusePrimaryEndpoint = true
-                            model.saveAIConfiguration()
+                            applyPreset(provider: .openAICompatible, baseURL: "https://api.openai.com/v1", primaryModel: "gpt-4.1", fastModel: "gpt-4o-mini", reasoningModel: "")
                         }
                         presetButton("Claude") {
-                            model.aiConfig.provider = .anthropic
-                            model.aiConfig.baseURL = AIProviderKind.anthropic.defaultBaseURL
-                            model.aiConfig.primaryModel = AIProviderKind.anthropic.defaultModel
-                            model.saveAIConfiguration()
+                            applyPreset(provider: .anthropic, baseURL: AIProviderKind.anthropic.defaultBaseURL, primaryModel: AIProviderKind.anthropic.defaultModel, fastModel: "", reasoningModel: "")
                         }
                         presetButton("Gemini") {
-                            model.aiConfig.provider = .gemini
-                            model.aiConfig.baseURL = AIProviderKind.gemini.defaultBaseURL
-                            model.aiConfig.primaryModel = AIProviderKind.gemini.defaultModel
-                            model.saveAIConfiguration()
+                            applyPreset(provider: .gemini, baseURL: AIProviderKind.gemini.defaultBaseURL, primaryModel: AIProviderKind.gemini.defaultModel, fastModel: "", reasoningModel: "")
                         }
                         presetButton("Ollama") {
-                            model.aiConfig.provider = .openAICompatible
-                            model.aiConfig.baseURL = "http://127.0.0.1:11434/v1"
-                            model.aiConfig.primaryModel = "qwen2.5-coder:7b"
-                            model.saveAIConfiguration()
+                            applyPreset(provider: .openAICompatible, baseURL: "http://127.0.0.1:11434/v1", primaryModel: "qwen2.5-coder:7b", fastModel: "", reasoningModel: "")
                         }
                     }
 
@@ -141,17 +122,23 @@ struct AISettingsSection: View {
                         }.labelsHidden().frame(maxWidth: 340)
                     }
 
-                    DisclosureGroup(text("🟢 轻量模型（选填，用于 Commit / 总结，留空回退主力）", "Fast Model (optional, fallback to Primary)"), isExpanded: $showFastSlot) {
+                    FullRowDisclosure(
+                        isExpanded: $showFastSlot,
+                        title: text("🟢 轻量模型（选填，用于 Commit / 总结）", "Fast Model (optional, Commit / Summary)"),
+                        badge: effectiveSlotBadge(slot: model.aiConfig.fastSlot)
+                    ) {
                         slotEditor(tier: .fast, slot: $model.aiConfig.fastSlot, placeholder: "gpt-4o-mini / gemini-2.5-flash")
                             .padding(.top, 6)
                     }
-                    .font(.system(size: 11.5))
 
-                    DisclosureGroup(text("🟣 强推理模型（选填，用于冲突分析 / 深度复审，留空回退主力）", "Reasoning Model (optional, fallback to Primary)"), isExpanded: $showReasoningSlot) {
-                        slotEditor(tier: .reasoning, slot: $model.aiConfig.reasoningSlot, placeholder: "deepseek-reasoner / o3 / claude-opus")
+                    FullRowDisclosure(
+                        isExpanded: $showReasoningSlot,
+                        title: text("🟣 强推理模型（选填，用于冲突分析 / 深度复审）", "Reasoning Model (optional, Conflict / Deep Review)"),
+                        badge: effectiveSlotBadge(slot: model.aiConfig.reasoningSlot)
+                    ) {
+                        slotEditor(tier: .reasoning, slot: $model.aiConfig.reasoningSlot, placeholder: "deepseek-v4-pro / o3 / claude-opus")
                             .padding(.top, 6)
                     }
-                    .font(.system(size: 11.5))
 
                     HStack(spacing: 10) {
                         Button {
@@ -351,6 +338,35 @@ struct AISettingsSection: View {
             .controlSize(.mini)
     }
 
+    private func applyPreset(
+        provider: AIProviderKind,
+        baseURL: String,
+        primaryModel: String,
+        fastModel: String,
+        reasoningModel: String
+    ) {
+        model.aiConfig.provider = provider
+        model.aiConfig.baseURL = baseURL
+        model.aiConfig.primaryModel = primaryModel
+        // Always reset slots that reuse the primary endpoint so stale models from
+        // a previously clicked preset (e.g. gpt-4o-mini under DeepSeek) never leak across providers.
+        if model.aiConfig.fastSlot.reusePrimaryEndpoint {
+            model.aiConfig.fastSlot.model = fastModel
+        }
+        if model.aiConfig.reasoningSlot.reusePrimaryEndpoint {
+            model.aiConfig.reasoningSlot.model = reasoningModel
+        }
+        model.saveAIConfiguration()
+    }
+
+    private func effectiveSlotBadge(slot: AIModelSlot) -> String {
+        let trimmed = slot.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            return text("跟随主力", "Fallback: Primary")
+        }
+        return trimmed
+    }
+
     private func applyPortText() {
         if let port = Int(portText.trimmingCharacters(in: .whitespaces)), (1024...65535).contains(port) {
             model.aiConfig.mcpPort = port
@@ -426,6 +442,57 @@ private struct MCPStatusBadge: View {
                  : (mcpServer.lastError ?? Copy.t("启动中…", "Starting…", language: language)))
                 .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Full-row clickable disclosure header (keeps chevron icon size unchanged while
+/// expanding the hit target across the entire row width with subtle hover feedback).
+struct FullRowDisclosure<Content: View>: View {
+    @Binding var isExpanded: Bool
+    let title: String
+    var badge: String? = nil
+    @ViewBuilder let content: () -> Content
+    @State private var hovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    isExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12, alignment: .center)
+                    Text(title)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 8)
+                    if let badge, !badge.isEmpty {
+                        Text(badge)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(Color.primary.opacity(0.06), in: Capsule())
+                    }
+                }
+                .padding(.vertical, 5)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(hovered ? Color.primary.opacity(0.05) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovered = $0 }
+
+            if isExpanded {
+                content()
+            }
         }
     }
 }
@@ -677,16 +744,11 @@ struct AIRunLogDiagnosisSheet: View {
                     Button(text("打开 AI 设置…", "Open AI Settings…")) { dismiss(); model.showSettings = true }
                 }.frame(maxWidth: .infinity, minHeight: 180, alignment: .topLeading)
             } else {
-                ScrollView {
-                    Text(diagnosis)
-                        .font(.system(size: 12.5))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .padding(10)
-                }
-                .frame(minHeight: 220, maxHeight: 360)
-                .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
+                MarkdownPreviewView(markdown: diagnosis, fontSize: 12.5, language: model.language)
+                    .frame(minHeight: 240, maxHeight: 380)
+                    .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
             }
             Divider()
             HStack {
@@ -710,9 +772,10 @@ struct AIRunLogDiagnosisSheet: View {
     private func runDiagnosis(tier: AIModelTier) {
         loading = true; error = nil
         let cfg = model.aiConfig
+        let lang = model.language
         Task {
             do {
-                let res = try await AIClientService.diagnoseRunLog(command: command, output: output, tier: tier, config: cfg)
+                let res = try await AIClientService.diagnoseRunLog(command: command, output: output, tier: tier, config: cfg, language: lang)
                 await MainActor.run {
                     diagnosis = res
                     model.latestAIDiagnosis = "[\(command)]\n\(res)"
@@ -762,12 +825,25 @@ struct AIGitSummarySheet: View {
             } else if let error {
                 Text(error).font(.system(size: 12)).foregroundStyle(.orange)
             } else if !summary.isEmpty {
-                ScrollView {
-                    Text(summary).font(.system(size: 12.5)).frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled).padding(10)
+                if kind == .dailyReport {
+                    ScrollView {
+                        Text(summary)
+                            .font(.system(size: 12.5))
+                            .lineSpacing(4)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                            .padding(12)
+                    }
+                    .frame(minHeight: 240, maxHeight: 380)
+                    .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
+                } else {
+                    MarkdownPreviewView(markdown: summary, fontSize: 12.5, language: model.language)
+                        .frame(minHeight: 240, maxHeight: 380)
+                        .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
                 }
-                .frame(minHeight: 220, maxHeight: 360)
-                .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
             }
             Divider()
             HStack {
@@ -789,9 +865,10 @@ struct AIGitSummarySheet: View {
     private func runSummary() {
         loading = true; error = nil
         let cfg = model.aiConfig
+        let lang = model.language
         Task {
             do {
-                let res = try await AIClientService.summarizeCommits(title: title, commitsText: commitsText, kind: kind, config: cfg)
+                let res = try await AIClientService.summarizeCommits(title: title, commitsText: commitsText, kind: kind, config: cfg, language: lang)
                 await MainActor.run { summary = res; loading = false }
             } catch {
                 await MainActor.run { self.error = error.localizedDescription; loading = false }

@@ -470,7 +470,8 @@ struct GitConflictEditor: View {
                     base: block.base,
                     ours: block.ours,
                     theirs: block.theirs,
-                    config: cfg
+                    config: cfg,
+                    language: model.language
                 )
                 guard !Task.isCancelled else { return }
                 await MainActor.run {

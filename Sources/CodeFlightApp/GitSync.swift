@@ -556,7 +556,7 @@ struct GitPushRejectedSheet: View {
             .foregroundStyle(.primary)
             .fixedSize(horizontal: false, vertical: true)
 
-            DisclosureGroup(text("查看 Git 原始输出", "Show Git output"), isExpanded: $showDetails) {
+            FullRowDisclosure(isExpanded: $showDetails, title: text("查看 Git 原始输出", "Show Git output")) {
                 ScrollView {
                     Text(context.rawOutput)
                         .font(.system(size: 11, design: .monospaced))
@@ -571,8 +571,8 @@ struct GitPushRejectedSheet: View {
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
                 )
+                .padding(.top, 4)
             }
-            .font(.system(size: 11))
             .foregroundStyle(.secondary)
 
             if let failure {
