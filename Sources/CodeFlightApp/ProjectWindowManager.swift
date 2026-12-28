@@ -3,9 +3,8 @@ import AppKit
 
 /// Manages detached native macOS project windows using AppKit's built-in
 /// `NSWindow` tabbing system (`tabbingMode = .preferred`, shared `tabbingIdentifier`).
-/// This gives CodeFlight zero-overhead Xcode/Safari-style native tear-off,
-/// drag-back tab merging, and Window -> Merge All Windows while preserving
-/// live running processes and terminal sessions across detach/merge.
+/// Guarantees zero memory leaks on window close by breaking all controller/delegate
+/// retain cycles and keeping a single MCP server owner across all windows.
 @MainActor
 final class ProjectWindowManager: NSObject, NSWindowDelegate {
     static let shared = ProjectWindowManager()
@@ -23,6 +22,23 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
         detached.values.map(\.model)
     }
 
+    /// Returns every project currently open across primary and all detached windows.
+    var allOpenProjects: [(project: Project, isActiveWindow: Bool, model: WorkbenchModel)] {
+        var result: [(Project, Bool, WorkbenchModel)] = []
+        if let primary = primaryModel {
+            for p in primary.projects {
+                result.append((p, p.id == primary.selectedProjectID, primary))
+            }
+        }
+        for entry in detached.values {
+            let isKey = entry.window.isKeyWindow
+            for p in entry.model.projects {
+                result.append((p, isKey && p.id == entry.model.selectedProjectID, entry.model))
+            }
+        }
+        return result
+    }
+
     static func configureNativeTabbing(for window: NSWindow, title: String? = nil) {
         window.tabbingMode = .preferred
         window.tabbingIdentifier = tabbingIdentifier
@@ -31,18 +47,48 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
         }
     }
 
+    /// If `normalizedPath` is already open in a detached window, focuses that window and returns true.
+    @discardableResult
+    func focusExistingDetachedWindow(forPath normalizedPath: String) -> Bool {
+        for entry in detached.values {
+            if let existing = entry.model.projects.first(where: {
+                URL(fileURLWithPath: $0.path).standardizedFileURL.path == normalizedPath
+            }) {
+                entry.model.selectProject(existing)
+                entry.window.makeKeyAndOrderFront(nil)
+                NSApp?.activate(ignoringOtherApps: true)
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Opens a folder directly in a fresh native macOS window without disturbing the source window.
+    func openInNewWindow(url: URL, from sourceModel: WorkbenchModel) {
+        let normalizedPath = url.standardizedFileURL.path
+        if focusExistingDetachedWindow(forPath: normalizedPath) { return }
+        if let primary = primaryModel,
+           let existing = primary.projects.first(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == normalizedPath }) {
+            primary.selectProject(existing)
+            NSApp?.windows.first(where: { detached[ObjectIdentifier($0)] == nil && $0.isVisible })?.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let name = url.lastPathComponent.isEmpty ? normalizedPath : url.lastPathComponent
+        let project = Project(name: name, path: normalizedPath)
+        let targetModel = makeDetachedModel(copyingPreferencesFrom: sourceModel)
+        targetModel.projects = [project]
+        targetModel.selectProject(project)
+        presentDetachedWindow(for: targetModel, title: project.name)
+    }
+
     /// Detaches `project` from `sourceModel` into its own native macOS window without
     /// terminating any live dev servers or terminal sessions belonging to that project.
     func detach(project: Project, from sourceModel: WorkbenchModel) {
         guard sourceModel.projects.count > 1 else { return }
         guard sourceModel.canLeaveConflict(), sourceModel.canLeaveUnsavedEdits() else { return }
 
-        let targetModel = WorkbenchModel(restoringSession: false)
-        targetModel.language = sourceModel.language
-        targetModel.theme = sourceModel.theme
-        targetModel.background = sourceModel.background
-        targetModel.editorFontSize = sourceModel.editorFontSize
-        targetModel.aiConfig = sourceModel.aiConfig
+        let targetModel = makeDetachedModel(copyingPreferencesFrom: sourceModel)
 
         // Migrate live running tasks & terminal sessions losslessly so dev servers keep running!
         if let tasks = sourceModel.runningTasks.removeValue(forKey: project.id) {
@@ -53,7 +99,7 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
             targetModel.projectEditorLocations[project.id] = loc
         }
 
-        // Remove project from source model (without killing migrated processes/terminals)
+        // Remove project from source model without killing migrated processes/terminals
         sourceModel.projects.removeAll { $0.id == project.id }
         if sourceModel.selectedProjectID == project.id {
             if let fallback = sourceModel.projects.first {
@@ -62,40 +108,35 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
                 sourceModel.selectedProjectID = nil
             }
         }
-        UserDefaults.standard.set(sourceModel.projects.map(\.path), forKey: "recentProjectPaths")
+        if sourceModel === primaryModel {
+            UserDefaults.standard.set(sourceModel.projects.map(\.path), forKey: "recentProjectPaths")
+        }
 
-        // Attach project to the new detached window model
         targetModel.projects = [project]
         targetModel.selectProject(project)
+        presentDetachedWindow(for: targetModel, title: project.name)
+    }
 
-        let contentView = WorkbenchView(model: targetModel)
-            .background(WorkbenchWindowMinimumSize(minimum: NSSize(width: 1120, height: 720)))
-            .frame(minWidth: 1120, minHeight: 720)
-
-        let hosting = NSHostingController(rootView: contentView)
-        let window = NSWindow(contentViewController: hosting)
-        window.title = project.name
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-        window.toolbarStyle = .unifiedCompact
-        window.setContentSize(NSSize(width: 1240, height: 800))
-        window.center()
-        Self.configureNativeTabbing(for: window, title: project.name)
-        window.delegate = self
-        window.isReleasedWhenClosed = false
-
-        detached[ObjectIdentifier(window)] = Entry(window: window, model: targetModel)
-        window.makeKeyAndOrderFront(nil)
+    /// Broadcasts AI/MCP configuration edits across all open windows while ensuring only
+    /// the primary window owns the single local MCP TCP listener (preventing port conflicts).
+    func syncAIConfiguration(_ config: AIConfiguration, from source: WorkbenchModel) {
+        if let primary = primaryModel {
+            if primary !== source && primary.aiConfig != config {
+                primary.aiConfig = config
+            }
+            primary.mcpServer.apply(config: config)
+        }
+        for entry in detached.values where entry.model !== source {
+            if entry.model.aiConfig != config {
+                entry.model.aiConfig = config
+            }
+        }
     }
 
     /// Merges all CodeFlight project windows using macOS native window tabbing.
     func mergeAllWindows() {
-        guard let keyWindow = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible }) else { return }
+        guard let keyWindow = NSApp?.keyWindow ?? NSApp?.windows.first(where: { $0.isVisible }) else { return }
         keyWindow.mergeAllWindows(nil)
-    }
-
-    /// Re-attaches all projects from detached windows back into the primary window when requested.
-    func mergeDetachedProjectsIntoPrimary() {
-        mergeAllWindows()
     }
 
     func canTerminateAll() -> Bool {
@@ -111,7 +152,7 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
     func prepareAllForTermination() {
         for entry in detached.values {
             entry.model.prepareForTermination()
-            entry.model.terminals.closeAll()
+            entry.model.cleanupOnWindowClose()
         }
     }
 
@@ -122,13 +163,42 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
-        if let entry = detached.removeValue(forKey: ObjectIdentifier(window)) {
-            entry.model.terminals.closeAll()
-            for project in entry.model.projects {
-                for task in entry.model.runningTasks[project.id, default: []] where task.isRunning {
-                    entry.model.stopTask(task.id, projectID: project.id)
-                }
-            }
+        let key = ObjectIdentifier(window)
+        if let entry = detached.removeValue(forKey: key) {
+            entry.model.cleanupOnWindowClose()
         }
+        // Break AppKit -> SwiftUI hosting -> WorkbenchModel retain chain to guarantee zero leaks.
+        window.delegate = nil
+        window.contentViewController = nil
+    }
+
+    private func makeDetachedModel(copyingPreferencesFrom source: WorkbenchModel) -> WorkbenchModel {
+        let model = WorkbenchModel(restoringSession: false, ownsMCPServer: false)
+        model.language = source.language
+        model.theme = source.theme
+        model.background = source.background
+        model.editorFontSize = source.editorFontSize
+        model.aiConfig = source.aiConfig
+        return model
+    }
+
+    private func presentDetachedWindow(for model: WorkbenchModel, title: String) {
+        let contentView = WorkbenchView(model: model)
+            .background(WorkbenchWindowMinimumSize(minimum: NSSize(width: 1120, height: 720)))
+            .frame(minWidth: 1120, minHeight: 720)
+
+        let hosting = NSHostingController(rootView: contentView)
+        let window = NSWindow(contentViewController: hosting)
+        window.title = title
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.toolbarStyle = .unifiedCompact
+        window.setContentSize(NSSize(width: 1240, height: 800))
+        window.center()
+        Self.configureNativeTabbing(for: window, title: title)
+        window.delegate = self
+        window.isReleasedWhenClosed = false
+
+        detached[ObjectIdentifier(window)] = Entry(window: window, model: model)
+        window.makeKeyAndOrderFront(nil)
     }
 }

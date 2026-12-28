@@ -13,8 +13,8 @@ enum WorkbenchLayout {
 
 
 enum SplitSizing {
-    // Modular floating-pane layout: 5pt invisible drag gutter + 1pt pane inset on each side = 7pt clean separation.
-    static let divider: CGFloat = 5
+    // 7pt generous hit-target gutter so users reliably trigger resize cursors and drag affordance.
+    static let divider: CGFloat = 7
 
     static func bounds(extent: CGFloat, minimum: CGFloat, otherMinimum: CGFloat) -> ClosedRange<CGFloat> {
         minimum...max(minimum, extent - divider - otherMinimum)
@@ -106,6 +106,9 @@ struct WorkbenchSplit<First: View, Second: View>: View {
                      })
             .frame(width: axis == .vertical ? SplitSizing.divider : nil,
                    height: axis == .horizontal ? SplitSizing.divider : nil)
+            .frame(maxWidth: axis == .horizontal ? .infinity : nil,
+                   maxHeight: axis == .vertical ? .infinity : nil)
+            .zIndex(20)
     }
 }
 

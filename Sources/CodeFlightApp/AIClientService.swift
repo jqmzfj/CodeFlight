@@ -328,33 +328,40 @@ enum AIClientService {
         switch config.commitStyle {
         case .chineseConcise:
             styleInstruction = """
-            严格遵循以下格式要求：
-            1. 必须使用「英文类型前缀 + 英文冒号 + 空格 + 中文摘要」格式：`<type>: <中文摘要>`，**绝对禁止在 type 后加 `(scope)` 括号**。
-            2. `<type>` 仅限以下之一：`feat`（新功能）、`fix`（修复）、`refactor`（重构）、`perf`（性能）、`style`（样式/格式）、`docs`（文档）、`test`（测试）、`build`（构建/依赖）、`chore`（杂项/配置）。
-            3. 示例：`chore: 忽略 .codeflight/ 目录`、`fix: 修复 MCP 状态灯未实时刷新问题`。
-            4. 单点小改动只输出 1 行标题（不超过 50 字，末尾不加句号）；若涉及多模块较大改动，输出「首行标题 + 空行 + 2~4 条简洁要点（以 `- ` 开头）」。
-            5. 仅输出纯提交正文：严禁包含 `git commit -m`、引号、Markdown 代码块（```）或任何额外解释。
+            严格遵循以下格式要求（必须极简、禁止长篇大论）：
+            1. 必须且只能输出**单行**提交说明，格式为 `<type>: <简明中文摘要>`，**绝对禁止在 type 后加 `(scope)` 括号**。
+            2. `<type>` 仅限以下之一：`feat`、`fix`、`refactor`、`perf`、`style`、`docs`、`test`、`build`、`chore`。
+            3. 中文摘要控制在 **15~35 字以内**，一句话精准概括核心更新点，末尾不加句号。
+            4. 示例：`chore: 忽略 .codeflight/ 目录`、`feat: 新增按模型独立代理配置`、`fix: 修复分栏拖动光标未生效问题`。
+            5. 严禁换行、严禁输出多条 `- ` 列表、严禁包含 `git commit -m`、引号、Markdown 符号或任何多余解释。
             """
         case .conventional:
             styleInstruction = """
             Follow these rules strictly:
-            1. Use `<type>: <concise imperative summary>` WITHOUT `(scope)` parentheses.
+            1. Output ONLY ONE single line: `<type>: <concise imperative summary>` WITHOUT `(scope)` parentheses.
             2. `<type>` must be one of: feat, fix, refactor, perf, style, docs, test, build, chore.
-            3. Keep the subject <= 60 characters without a trailing period. For large multi-area changes, add a blank line followed by 2-4 brief `- ` bullet points.
-            4. Return ONLY plain commit message text (no `git commit -m`, no quotes, no markdown fences, no commentary).
+            3. Keep the entire line <= 55 characters without a trailing period.
+            4. NEVER output bullet points, multiple lines, `git commit -m`, quotes, or markdown fences.
             """
         case .custom:
             let custom = config.customCommitPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
             styleInstruction = custom.isEmpty
-                ? "使用 `<type>: <简明摘要>`（不加括号）输出纯文本 Git 提交说明，不加引号、不加 Markdown 代码块。"
+                ? "仅输出单行纯文本 `<type>: <简明中文摘要>`（不加括号、不超过 35 字、无列表和 Markdown）。"
                 : custom
         }
-        let system = "你是一位严谨的资深软件工程师，负责根据 Git diff 生成规范的提交说明。\n\(styleInstruction)"
+        let system = "你是一位严谨的资深软件工程师，负责根据 Git diff 生成极其简明规范的单行提交说明。\n\(styleInstruction)"
         let raw = try await complete(system: system, user: "以下是本次待提交的代码变更 Diff：\n\n\(clipped)", tier: .fast, config: config)
-        return sanitizeCommitMessage(raw)
+        return sanitizeCommitMessage(raw, enforceSingleLine: config.commitStyle != .custom)
     }
 
-    static func sanitizeCommitMessage(_ raw: String) -> String {
+    private static let scopeParenRegex = try? NSRegularExpression(
+        pattern: #"^(feat|fix|refactor|perf|style|docs|test|build|chore)\([^)]*\)\s*:\s*"#,
+        options: [.caseInsensitive]
+    )
+    private static let headingHashRegex = try? NSRegularExpression(pattern: #"^\s{0,3}#{1,6}\s+"#)
+    private static let markdownLinkRegex = try? NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]+\)"#)
+
+    static func sanitizeCommitMessage(_ raw: String, enforceSingleLine: Bool = true) -> String {
         var text = stripCodeFence(raw).trimmingCharacters(in: .whitespacesAndNewlines)
         if text.hasPrefix("git commit -m ") {
             text = String(text.dropFirst("git commit -m ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -362,7 +369,50 @@ enum AIClientService {
         if (text.hasPrefix("\"") && text.hasSuffix("\"")) || (text.hasPrefix("'") && text.hasSuffix("'")) {
             text = String(text.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        return text
+        if enforceSingleLine {
+            // Take only the first non-empty line so the model can never slip in multi-line Markdown lists.
+            if let firstLine = text.components(separatedBy: .newlines)
+                .map({ $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+                .first(where: { !$0.isEmpty }) {
+                text = firstLine
+            }
+            // Strip accidental markdown heading/bullet prefixes and bold/code markers
+            text = stripMarkdownToPlainText(text)
+            // Normalize accidental `(scope)` parentheses right after known conventional types: `feat(ui): foo` -> `feat: foo`
+            if let regex = scopeParenRegex {
+                let nsRange = NSRange(location: 0, length: (text as NSString).length)
+                text = regex.stringByReplacingMatches(in: text, options: [], range: nsRange, withTemplate: "$1: ")
+            }
+            // Strip trailing Chinese/English sentence periods
+            while text.hasSuffix("。") || text.hasSuffix(".") {
+                text.removeLast()
+            }
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Strips raw Markdown syntax (`###`, `**`, `__`, inline backticks, code fences) into clean plain text
+    /// for paste-ready reports, PR text, and single-line commit messages.
+    static func stripMarkdownToPlainText(_ raw: String) -> String {
+        var lines = stripCodeFence(raw).components(separatedBy: .newlines)
+        lines = lines.compactMap { line -> String? in
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") { return nil }
+            var cleaned = line
+            if let regex = headingHashRegex {
+                let range = NSRange(location: 0, length: (cleaned as NSString).length)
+                cleaned = regex.stringByReplacingMatches(in: cleaned, options: [], range: range, withTemplate: "")
+            }
+            cleaned = cleaned.replacingOccurrences(of: "**", with: "")
+            cleaned = cleaned.replacingOccurrences(of: "__", with: "")
+            cleaned = cleaned.replacingOccurrences(of: "`", with: "")
+            if let linkRegex = markdownLinkRegex {
+                let range = NSRange(location: 0, length: (cleaned as NSString).length)
+                cleaned = linkRegex.stringByReplacingMatches(in: cleaned, options: [], range: range, withTemplate: "$1")
+            }
+            return cleaned
+        }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     static func reviewPreCommitDiff(diff: String, tier: AIModelTier = .primary, config: AIConfiguration, language: AppLanguage) async throws -> [AICodeReviewIssue] {
@@ -526,14 +576,15 @@ enum AIClientService {
                 : "请根据以下 Git 提交记录整理一份清晰的发版说明（标准 Markdown 格式，按 `### 新增` / `### 优化` / `### 修复` 分类）。要求：合并同类零碎提交、忽略无意义的 Merge/WIP 记录、没有内容的分类不要输出空标题。"
         case .prDescription:
             role = language == .english
-                ? "Generate a concise Pull Request description in standard Markdown with sections `## Background`, `## Key Changes`, `## Verification Suggestions`. Never fabricate test runs not evidenced in the commits."
-                : "请根据以下 Git 提交记录生成一份规范的 PR / 合并请求说明（标准 Markdown 格式），包含 `## 变更背景`、`## 主要改动`、`## 验证建议` 三个小节。要求简明准确，禁止编造提交记录中不存在的测试结论。"
+                ? "Generate a concise Pull Request description in strictly PLAIN TEXT (NO Markdown #, **, or backticks) using section labels `[Background]`, `[Key Changes]`, `[Verification]`. Keep each bullet concise and never fabricate unexecuted test results."
+                : "请根据以下 Git 提交记录生成一份简洁规范的 PR / 合并请求说明。**严格纯文本输出**（严禁使用 `#`、`**`、反引号等 Markdown 符号），使用【变更背景】、【主要改动】、【验证建议】三段标题和 `1. ` 编号条目，禁止编造未执行的测试结论。"
         case .dailyReport:
             role = language == .english
                 ? "Summarize the following Git commits into concise plain-text work report bullet points grouped by feature/outcome. Strictly plain text ONLY: NEVER use Markdown syntax such as #, ##, **, backticks, or raw commit hashes."
-                : "请根据以下 Git 提交记录总结一份精炼的中文工作汇报/日报条目，按业务模块合并去重，突出实际产出。**严格纯文本输出**：绝对禁止使用 `#`、`##`、`###`、`**`、反引号（`）等任何 Markdown 符号，不要照抄 commit hash，直接使用 `1. ` 或 `• ` 编号条目，方便直接粘贴到钉钉/飞书/微信。"
+                : "请根据以下 Git 提交记录总结一份精炼的中文工作汇报/日报条目，按业务模块合并去重，突出实际产出。**严格纯文本输出**：绝对禁止使用 `#`、`##`、`###`、`**`、反引号（`）等任何 Markdown 符号，不要照抄 commit hash，直接使用 `1. ` 编号条目，方便直接粘贴到钉钉/飞书/微信。"
         }
-        return try await complete(system: role, user: "范围：\(title)\n\n\(clipped)", tier: .fast, config: config)
+        let raw = try await complete(system: role, user: "范围：\(title)\n\n\(clipped)", tier: .fast, config: config)
+        return kind == .changelog ? raw : stripMarkdownToPlainText(raw)
     }
 
     /// Formats selected findings into a crisp, structured repair prompt for Mode 2 (Copy to Codex / Antigravity).

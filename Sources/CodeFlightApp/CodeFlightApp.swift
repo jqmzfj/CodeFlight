@@ -256,10 +256,13 @@ final class WorkbenchModel: ObservableObject {
     private var dockerTask: Task<Void, Never>?
     private var autoStartedProjects = Set<UUID>()
 
-    init(restoringSession: Bool = true) {
+    let ownsMCPServer: Bool
+
+    init(restoringSession: Bool = true, ownsMCPServer: Bool = true) {
+        self.ownsMCPServer = ownsMCPServer
         if !restoringSession {
             projects = []; selectedProjectID = nil
-            mcpServer.attach(model: self)
+            if ownsMCPServer { mcpServer.attach(model: self) }
             return
         }
         let defaults = UserDefaults.standard
@@ -281,9 +284,30 @@ final class WorkbenchModel: ObservableObject {
         }
         let selectedPath = defaults.string(forKey: "selectedProjectPath")
         selectedProjectID = projects.first(where: { $0.path == selectedPath })?.id ?? projects.first?.id
-        mcpServer.attach(model: self)
-        mcpServer.apply(config: aiConfig)
+        if ownsMCPServer {
+            mcpServer.attach(model: self)
+            mcpServer.apply(config: aiConfig)
+        }
         if let project = selectedProject { restoreRunSelection(for: project); Task { await refreshProject(project) } }
+    }
+
+    /// Releases all timers, background tasks, terminals, and running processes owned by
+    /// this window model so closing a detached project window leaks zero memory.
+    func cleanupOnWindowClose() {
+        autoSaveTask?.cancel(); autoSaveTask = nil
+        autoSaveNoticeTask?.cancel(); autoSaveNoticeTask = nil
+        autoSaveGitRefreshTask?.cancel(); autoSaveGitRefreshTask = nil
+        environmentTask?.cancel(); environmentTask = nil
+        dockerTask?.cancel(); dockerTask = nil
+        if ownsMCPServer { mcpServer.stop() }
+        terminals.closeAll()
+        for project in projects {
+            for task in runningTasks[project.id, default: []] where task.isRunning {
+                stopTask(task.id, projectID: project.id)
+            }
+        }
+        runningTasks.removeAll()
+        projectEditorLocations.removeAll()
     }
 
     var selectedProject: Project? { projects.first(where: { $0.id == selectedProjectID }) }
@@ -1211,9 +1235,44 @@ final class WorkbenchModel: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = language == .chinese ? "添加项目" : "Add Project"
+        panel.prompt = language == .chinese ? "打开项目" : "Open Project"
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        openProject(at: url)
+        openProjectWithWindowChoice(at: url)
+    }
+
+    /// IDEA-style prompt when opening an additional project: lets the user choose
+    /// between attaching as a tab in the current window or opening in a new window.
+    func openProjectWithWindowChoice(at url: URL) {
+        guard !showRunSettings, confirmSheetQuit == nil else { return }
+        let normalizedPath = url.standardizedFileURL.path
+        if let existing = projects.first(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == normalizedPath }) {
+            selectProject(existing)
+            return
+        }
+        if ProjectWindowManager.shared.focusExistingDetachedWindow(forPath: normalizedPath) {
+            return
+        }
+        if projects.isEmpty {
+            openProject(at: url)
+            return
+        }
+        let name = url.lastPathComponent.isEmpty ? normalizedPath : url.lastPathComponent
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = Copy.t("打开项目 “\(name)”", "Open Project “\(name)”", language: language)
+        alert.informativeText = Copy.t("请选择在本窗口作为标签页打开，或在新独立窗口中打开？", "Where would you like to open this project?", language: language)
+        alert.addButton(withTitle: Copy.t("在本窗口打开", "This Window", language: language))
+        alert.addButton(withTitle: Copy.t("在新窗口打开", "New Window", language: language))
+        alert.addButton(withTitle: Copy.t("取消", "Cancel", language: language)).keyEquivalent = "\u{1b}"
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            openProject(at: url)
+        case .alertSecondButtonReturn:
+            ProjectWindowManager.shared.openInNewWindow(url: url, from: self)
+        default:
+            break
+        }
     }
 
     func openProject(at url: URL) {
@@ -1763,7 +1822,10 @@ final class WorkbenchModel: ObservableObject {
 
     func saveAIConfiguration() {
         _ = AIConfigurationStore.shared.save(aiConfig)
-        mcpServer.apply(config: aiConfig)
+        if ownsMCPServer {
+            mcpServer.apply(config: aiConfig)
+        }
+        ProjectWindowManager.shared.syncAIConfiguration(aiConfig, from: self)
     }
 
     func collectDiffForAI(paths: [String], projectPathOverride: String? = nil) async -> String {
@@ -3301,7 +3363,11 @@ final class SplitDividerView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
+            owner: self
+        ))
     }
     private var activeCursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
     override func mouseEntered(with event: NSEvent) {
@@ -3309,9 +3375,18 @@ final class SplitDividerView: NSView {
         activeCursor.set()
         needsDisplay = true
     }
+    override func mouseMoved(with event: NSEvent) {
+        if !hovering {
+            hovering = true
+            needsDisplay = true
+        }
+        activeCursor.set()
+    }
     override func mouseExited(with event: NSEvent) {
         hovering = false
-        NSCursor.arrow.set()
+        if start == nil {
+            NSCursor.arrow.set()
+        }
         needsDisplay = true
     }
     override func cursorUpdate(with event: NSEvent) {
@@ -3335,28 +3410,56 @@ final class SplitDividerView: NSView {
         addCursorRect(bounds, cursor: activeCursor)
     }
     override func draw(_ dirtyRect: NSRect) {
+        // Subtle resting hairline so resizable boundaries are discoverable without visual clutter.
+        let hairline = axis == .vertical
+            ? NSRect(x: bounds.midX - 0.5, y: 0, width: 1, height: bounds.height)
+            : NSRect(x: 0, y: bounds.midY - 0.5, width: bounds.width, height: 1)
+        NSColor.separatorColor.withAlphaComponent(0.22).setFill()
+        hairline.fill()
+
         if hovering || start != nil {
-            let line = axis == .vertical
+            let isDragging = start != nil
+            let track = axis == .vertical
                 ? NSRect(x: bounds.midX - 1.0, y: 4, width: 2, height: max(0, bounds.height - 8))
                 : NSRect(x: 4, y: bounds.midY - 1.0, width: max(0, bounds.width - 8), height: 2)
-            NSColor.controlAccentColor.withAlphaComponent(start != nil ? 0.65 : 0.42).setFill()
-            NSBezierPath(roundedRect: line, xRadius: 1, yRadius: 1).fill()
+            NSColor.controlAccentColor.withAlphaComponent(isDragging ? 0.72 : 0.42).setFill()
+            NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1).fill()
+
+            // Centered subtle grabber pill for immediate tactile resize affordance.
+            let pillLength: CGFloat = 28
+            let pill = axis == .vertical
+                ? NSRect(x: bounds.midX - 1.5, y: bounds.midY - pillLength / 2, width: 3, height: min(pillLength, max(0, bounds.height - 16)))
+                : NSRect(x: bounds.midX - pillLength / 2, y: bounds.midY - 1.5, width: min(pillLength, max(0, bounds.width - 16)), height: 3)
+            if pill.width > 0 && pill.height > 0 {
+                NSColor.controlAccentColor.withAlphaComponent(isDragging ? 0.92 : 0.72).setFill()
+                NSBezierPath(roundedRect: pill, xRadius: 1.5, yRadius: 1.5).fill()
+            }
         }
     }
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        if event.clickCount == 2 { start = nil; reset?(); return }
+        activeCursor.set()
+        if event.clickCount == 2 { start = nil; reset?(); needsDisplay = true; return }
         start = (event.locationInWindow, dimension)
+        needsDisplay = true
     }
     override func mouseDragged(with event: NSEvent) {
         guard let start else { return }
+        activeCursor.set()
         // AppKit window coordinates point up. A positive vertical delta grows
         // a bottom pane; a horizontal delta grows a left pane.
         let delta = (axis == .vertical ? event.locationInWindow.x - start.point.x : event.locationInWindow.y - start.point.y) * (inverted ? -1 : 1)
         let value = SplitSizing.fitted(start.dimension + delta, to: range)
         dimension = value; change?(value)
     }
-    override func mouseUp(with event: NSEvent) { if start != nil { start = nil; commit?() } }
+    override func mouseUp(with event: NSEvent) {
+        if start != nil {
+            start = nil
+            commit?()
+            if !hovering { NSCursor.arrow.set() }
+            needsDisplay = true
+        }
+    }
     override func accessibilityPerformIncrement() -> Bool { adjust(24); return true }
     override func accessibilityPerformDecrement() -> Bool { adjust(-24); return true }
     private func adjust(_ delta: CGFloat) {

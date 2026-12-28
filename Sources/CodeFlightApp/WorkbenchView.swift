@@ -48,6 +48,9 @@ struct WorkbenchView: View {
     @FocusState private var fileSearchFocused: Bool
     @State private var previewSnapshot: PreviewSearchSnapshot?
     @State private var draggingProjectID: UUID?
+    @State private var projectDragOffset: CGSize = .zero
+    @State private var projectDragOriginShift: CGFloat = 0
+    @State private var isDetachingProject = false
     @State private var draggingFilePath: String?
     private var searchableDocument: PreparedCodeDocument? {
         previewSnapshot?.document(file: model.selectedFile, source: model.fileContent)
@@ -469,17 +472,21 @@ struct WorkbenchView: View {
                 let usable = max(0, geometry.size.width - horizontalPadding * 2)
                 let equalWidth = (usable - CGFloat(count - 1) * spacing) / CGFloat(count)
                 let tabWidth = max(136, equalWidth)
+                let tabStep = tabWidth + spacing
 
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: spacing) {
                             ForEach(Array(model.projects.enumerated()), id: \.element.id) { index, project in
                                 let isActive = model.selectedProjectID == project.id
+                                let isDragging = draggingProjectID == project.id
                                 let nextIsActive = index + 1 < model.projects.count && model.selectedProjectID == model.projects[index + 1].id
-                                let showTrailingDivider = index + 1 < model.projects.count && !isActive && !nextIsActive
+                                let showTrailingDivider = index + 1 < model.projects.count && !isActive && !nextIsActive && !isDragging
                                 ProjectTab(
                                     project: project,
                                     active: isActive,
+                                    isDragging: isDragging,
+                                    isDetaching: isDragging && isDetachingProject,
                                     showTrailingDivider: showTrailingDivider,
                                     canDetach: model.projects.count > 1,
                                     language: model.language,
@@ -493,20 +500,56 @@ struct WorkbenchView: View {
                                     }
                                 )
                                 .frame(width: tabWidth)
-                                .opacity(draggingProjectID == project.id ? 0.45 : 1)
-                                .onDrag {
-                                    draggingProjectID = project.id
-                                    return NSItemProvider(object: project.id.uuidString as NSString)
-                                }
-                                .onDrop(of: [.text], delegate: ProjectTabDropDelegate(
-                                    targetID: project.id,
-                                    draggingID: $draggingProjectID,
-                                    onMove: { from, to in
-                                        withAnimation(.easeInOut(duration: 0.16)) {
-                                            model.moveProject(from: from, to: to)
+                                .offset(
+                                    x: isDragging ? (projectDragOffset.width - projectDragOriginShift) : 0,
+                                    y: isDragging && isDetachingProject ? min(14, max(-14, projectDragOffset.height * 0.25)) : 0
+                                )
+                                .scaleEffect(isDragging && isDetachingProject ? 0.94 : 1.0)
+                                .zIndex(isDragging ? 30 : 0)
+                                .gesture(
+                                    DragGesture(minimumDistance: 6, coordinateSpace: .named("projectTabBar"))
+                                        .onChanged { value in
+                                            if draggingProjectID != project.id {
+                                                draggingProjectID = project.id
+                                                projectDragOriginShift = 0
+                                                isDetachingProject = false
+                                            }
+                                            projectDragOffset = value.translation
+                                            let detaching = model.projects.count > 1 && abs(value.translation.height) >= 40
+                                            if isDetachingProject != detaching {
+                                                withAnimation(.easeOut(duration: 0.12)) {
+                                                    isDetachingProject = detaching
+                                                }
+                                            }
+                                            guard !detaching, let currentIdx = model.projects.firstIndex(where: { $0.id == project.id }) else { return }
+                                            let effectiveX = value.translation.width - projectDragOriginShift
+                                            if effectiveX > tabStep * 0.55, currentIdx + 1 < model.projects.count {
+                                                let neighborID = model.projects[currentIdx + 1].id
+                                                withAnimation(.easeInOut(duration: 0.15)) {
+                                                    model.moveProject(from: project.id, to: neighborID)
+                                                }
+                                                projectDragOriginShift += tabStep
+                                            } else if effectiveX < -tabStep * 0.55, currentIdx > 0 {
+                                                let neighborID = model.projects[currentIdx - 1].id
+                                                withAnimation(.easeInOut(duration: 0.15)) {
+                                                    model.moveProject(from: project.id, to: neighborID)
+                                                }
+                                                projectDragOriginShift -= tabStep
+                                            }
                                         }
-                                    }
-                                ))
+                                        .onEnded { value in
+                                            let shouldDetach = model.projects.count > 1 && abs(value.translation.height) >= 40
+                                            withAnimation(.easeOut(duration: 0.15)) {
+                                                draggingProjectID = nil
+                                                projectDragOffset = .zero
+                                                projectDragOriginShift = 0
+                                                isDetachingProject = false
+                                            }
+                                            if shouldDetach {
+                                                ProjectWindowManager.shared.detach(project: project, from: model)
+                                            }
+                                        }
+                                )
                                 .id(project.id)
                             }
                         }
@@ -520,6 +563,21 @@ struct WorkbenchView: View {
                 }
             }
             .frame(height: 28)
+            .coordinateSpace(name: "projectTabBar")
+            .overlay(alignment: .bottom) {
+                if isDetachingProject {
+                    Text(Copy.t("松开以在独立窗口打开", "Release to open in new window", language: model.language))
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.accentColor.opacity(0.92), in: Capsule())
+                        .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+                        .offset(y: 26)
+                        .allowsHitTesting(false)
+                        .transition(.opacity)
+                }
+            }
 
             Button { model.addProject() } label: {
                 Image(systemName: "plus")
@@ -536,6 +594,7 @@ struct WorkbenchView: View {
         }
         .frame(height: 34)
         .background(WorkbenchChrome.bar)
+        .zIndex(25)
     }
 
     private var toolRail: some View {
@@ -1420,6 +1479,8 @@ struct WorkbenchView: View {
 struct ProjectTab: View {
     let project: Project
     let active: Bool
+    var isDragging: Bool = false
+    var isDetaching: Bool = false
     var showTrailingDivider: Bool = false
     var canDetach: Bool = false
     let language: AppLanguage
@@ -1431,26 +1492,23 @@ struct ProjectTab: View {
 
     var body: some View {
         ZStack {
-            Button(action: onSelect) {
-                HStack(spacing: 6) {
-                    Image(systemName: project.isRunning ? "circle.fill" : "folder")
-                        .font(.system(size: 11))
-                        .foregroundStyle(project.isRunning ? .green : (active ? Color.accentColor : Color.secondary))
-                    Text(project.name)
-                        .font(.system(size: 11, weight: active ? .medium : .regular))
-                        .foregroundStyle(active ? .primary : .secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .padding(.horizontal, 26)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                Image(systemName: project.isRunning ? "circle.fill" : "folder")
+                    .font(.system(size: 11))
+                    .foregroundStyle(project.isRunning ? .green : (active ? Color.accentColor : Color.secondary))
+                Text(project.name)
+                    .font(.system(size: 11, weight: active ? .medium : .regular))
+                    .foregroundStyle(active ? .primary : .secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             }
-            .buttonStyle(.plain)
-            .accessibilityAddTraits(active ? AccessibilityTraits.isSelected : [])
+            .padding(.horizontal, 26)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(active ? [.isButton, .isSelected] : .isButton)
             .accessibilityLabel(project.name)
             .accessibilityValue(active ? Copy.t("当前项目", "Selected project", language: language) : Copy.t("项目标签", "Project tab", language: language))
-            .accessibilityHint(Copy.t("切换到此项目", "Switch to this project", language: language))
+            .accessibilityHint(Copy.t("点击切换，左右拖动排序，向下拖出可拆为独立窗口", "Click to switch, drag horizontally to reorder, drag out to detach window", language: language))
 
             HStack {
                 Spacer(minLength: 0)
@@ -1459,22 +1517,29 @@ struct ProjectTab: View {
                         .font(.system(size: 8.5, weight: .medium))
                 }
                 .buttonStyle(WorkbenchIconButtonStyle(size: 18, cornerRadius: 4))
-                .opacity(hovering || active ? 1 : 0)
+                .opacity((hovering || active) && !isDragging ? 1 : 0)
                 .help(Copy.t("关闭项目", "Close project", language: language))
                 .accessibilityLabel(Copy.t("关闭项目 ", "Close project ", language: language) + project.name)
                 .padding(.trailing, 5)
             }
         }
         .frame(height: 28)
-        .background(active ? WorkbenchChrome.activeTabSurface : (hovering ? Color.primary.opacity(0.05) : .clear),
-                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(
+            isDetaching
+                ? Color.accentColor.opacity(0.16)
+                : (active || isDragging ? WorkbenchChrome.activeTabSurface : (hovering ? Color.primary.opacity(0.05) : .clear)),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
         .overlay {
-            if active {
+            if isDetaching {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.accentColor.opacity(0.65), lineWidth: 1)
+            } else if active || isDragging {
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5)
             }
         }
-        .shadow(color: active ? .black.opacity(0.04) : .clear, radius: 1.5, y: 0.5)
+        .shadow(color: isDragging ? .black.opacity(0.16) : (active ? .black.opacity(0.04) : .clear), radius: isDragging ? 5 : 1.5, y: isDragging ? 2 : 0.5)
         .overlay(alignment: .trailing) {
             if showTrailingDivider && !hovering {
                 Rectangle()
@@ -1485,14 +1550,6 @@ struct ProjectTab: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture { onSelect() }
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 24)
-                .onEnded { value in
-                    if canDetach, abs(value.translation.height) > 48, abs(value.translation.height) > abs(value.translation.width) * 1.4 {
-                        onDetach?()
-                    }
-                }
-        )
         .help(project.path)
         .contextMenu {
             if canDetach, let onDetach {
@@ -1506,26 +1563,6 @@ struct ProjectTab: View {
         .onHover { hovering = $0 }
         .animation(.easeOut(duration: 0.12), value: active)
         .animation(.easeOut(duration: 0.12), value: hovering)
-    }
-}
-
-struct ProjectTabDropDelegate: DropDelegate {
-    let targetID: UUID
-    @Binding var draggingID: UUID?
-    let onMove: (UUID, UUID) -> Void
-
-    func dropEntered(info: DropInfo) {
-        guard let sourceID = draggingID, sourceID != targetID else { return }
-        onMove(sourceID, targetID)
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? {
-        DropProposal(operation: .move)
-    }
-
-    func performDrop(info: DropInfo) -> Bool {
-        draggingID = nil
-        return true
     }
 }
 

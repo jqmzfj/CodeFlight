@@ -31,6 +31,7 @@ struct AISettingsSection: View {
     @State private var showReasoningSlot = false
     @State private var portText = ""
     @State private var saveDebounceTask: Task<Void, Never>?
+    @State private var testConnectionTask: Task<Void, Never>?
 
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
 
@@ -273,6 +274,7 @@ struct AISettingsSection: View {
         }
         .onDisappear {
             saveDebounceTask?.cancel()
+            testConnectionTask?.cancel()
             applyPortText()
             model.saveAIConfiguration()
         }
@@ -377,11 +379,12 @@ struct AISettingsSection: View {
     }
 
     private func testAIConnection(tier: AIModelTier) {
+        testConnectionTask?.cancel()
         testingTier = tier
         tierTestStatus[tier] = nil
         let cfg = model.aiConfig
         let viaProxy = cfg.resolvedEndpoint(for: tier).proxy != nil
-        Task {
+        testConnectionTask = Task {
             do {
                 let reply = try await AIClientService.complete(
                     system: "Reply with OK only.",
@@ -389,12 +392,14 @@ struct AISettingsSection: View {
                     tier: tier,
                     config: cfg
                 )
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     testingTier = nil
                     let proxySuffix = viaProxy ? text("（已走代理）", " (via proxy)") : ""
                     tierTestStatus[tier] = (true, text("连接成功\(proxySuffix)：\(reply.prefix(32))", "Connected\(proxySuffix): \(reply.prefix(32))"))
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     testingTier = nil
                     tierTestStatus[tier] = (false, error.localizedDescription)
@@ -719,6 +724,7 @@ struct AIRunLogDiagnosisSheet: View {
     @State private var diagnosis = ""
     @State private var error: String?
     @State private var copied = false
+    @State private var diagnosisTask: Task<Void, Never>?
 
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
 
@@ -767,28 +773,32 @@ struct AIRunLogDiagnosisSheet: View {
         .frame(minWidth: 580, idealWidth: 660, minHeight: 360, idealHeight: 460)
         .resizableSheet(minimumWidth: 540, minimumHeight: 340, language: model.language)
         .task { runDiagnosis(tier: .primary) }
+        .onDisappear { diagnosisTask?.cancel() }
     }
 
     private func runDiagnosis(tier: AIModelTier) {
+        diagnosisTask?.cancel()
         loading = true; error = nil
         let cfg = model.aiConfig
         let lang = model.language
-        Task {
+        diagnosisTask = Task {
             do {
                 let res = try await AIClientService.diagnoseRunLog(command: command, output: output, tier: tier, config: cfg, language: lang)
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     diagnosis = res
                     model.latestAIDiagnosis = "[\(command)]\n\(res)"
                     loading = false
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 await MainActor.run { self.error = error.localizedDescription; loading = false }
             }
         }
     }
 }
 
-// MARK: - 4. Git Commits AI Summary Sheet (Changelog / PR / Daily Report)
+// MARK: - 4. Git Commits AI Summary Sheet (Per-Tab Cached Changelog / Plain-Text PR & Daily Report)
 
 struct AIGitSummarySheet: View {
     @ObservedObject var model: WorkbenchModel
@@ -797,12 +807,16 @@ struct AIGitSummarySheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var kind: AISummaryKind = .changelog
-    @State private var loading = false
-    @State private var summary = ""
-    @State private var error: String?
-    @State private var copied = false
+    @State private var loadingKind: AISummaryKind?
+    @State private var summaries: [AISummaryKind: String] = [:]
+    @State private var errors: [AISummaryKind: String] = [:]
+    @State private var copiedTag: String?
+    @State private var summaryTask: Task<Void, Never>?
 
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
+    private var activeSummary: String { summaries[kind] ?? "" }
+    private var activeError: String? { errors[kind] }
+    private var isLoadingCurrent: Bool { loadingKind == kind }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -816,18 +830,27 @@ struct AIGitSummarySheet: View {
                 Picker("", selection: $kind) {
                     ForEach(AISummaryKind.allCases) { k in Text(k.title(model.language)).tag(k) }
                 }.pickerStyle(.segmented).labelsHidden()
-                Button(text("生成", "Generate")) { runSummary() }
-                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(loading)
+                Button(activeSummary.isEmpty ? text("生成", "Generate") : text("重新生成", "Regenerate")) {
+                    runSummary(for: kind, force: true)
+                }
+                .buttonStyle(.borderedProminent).controlSize(.small).disabled(isLoadingCurrent)
             }
-            if loading {
+            if isLoadingCurrent {
                 VStack(spacing: 8) { ProgressView(); Text(text("正在汇总提交记录…", "Summarizing commits…")).font(.caption).foregroundStyle(.secondary) }
-                    .frame(maxWidth: .infinity, minHeight: 220)
-            } else if let error {
-                Text(error).font(.system(size: 12)).foregroundStyle(.orange)
-            } else if !summary.isEmpty {
-                if kind == .dailyReport {
+                    .frame(maxWidth: .infinity, minHeight: 240)
+            } else if let error = activeError {
+                Text(error).font(.system(size: 12)).foregroundStyle(.orange).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, minHeight: 200, alignment: .topLeading)
+            } else if !activeSummary.isEmpty {
+                if kind == .changelog {
+                    MarkdownPreviewView(markdown: activeSummary, fontSize: 12.5, language: model.language)
+                        .frame(minHeight: 240, maxHeight: 380)
+                        .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
+                } else {
                     ScrollView {
-                        Text(summary)
+                        Text(activeSummary)
                             .font(.system(size: 12.5))
                             .lineSpacing(4)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -837,41 +860,80 @@ struct AIGitSummarySheet: View {
                     .frame(minHeight: 240, maxHeight: 380)
                     .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
-                } else {
-                    MarkdownPreviewView(markdown: summary, fontSize: 12.5, language: model.language)
-                        .frame(minHeight: 240, maxHeight: 380)
-                        .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
                 }
+            } else {
+                Spacer(minLength: 200)
             }
             Divider()
-            HStack {
+            HStack(spacing: 8) {
+                Text(kind == .changelog
+                     ? text("已按标准 Markdown 渲染，支持按需复制纯文本或 Markdown", "Rendered as Markdown; copy as Plain Text or Markdown")
+                     : text("已约束为干净纯文本，可直接粘贴至钉钉 / 飞书 / 微信 / PR", "Clean plain text ready to paste into chat or PRs"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.tertiary)
                 Spacer()
-                Button(copied ? text("已复制", "Copied") : text("复制结果", "Copy Summary")) {
-                    let pb = NSPasteboard.general; pb.clearContents(); pb.setString(summary, forType: .string)
-                    copied = true
-                    Task { @MainActor in try? await Task.sleep(nanoseconds: 2_500_000_000); copied = false }
+                if kind == .changelog {
+                    Button(copiedTag == "plain" ? text("已复制纯文本", "Copied Plain Text") : text("复制纯文本", "Copy Plain Text")) {
+                        copyText(AIClientService.stripMarkdownToPlainText(activeSummary), tag: "plain")
+                    }
+                    .controlSize(.small).disabled(activeSummary.isEmpty)
+
+                    Button(copiedTag == "md" ? text("已复制 Markdown", "Copied Markdown") : text("复制 Markdown", "Copy Markdown")) {
+                        copyText(activeSummary, tag: "md")
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(activeSummary.isEmpty)
+                } else {
+                    Button(copiedTag == "plain" ? text("已复制", "Copied") : text("复制纯文本", "Copy Plain Text")) {
+                        copyText(activeSummary, tag: "plain")
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.small).disabled(activeSummary.isEmpty)
                 }
-                .controlSize(.small).disabled(summary.isEmpty)
             }
         }
         .padding(18)
-        .frame(minWidth: 580, idealWidth: 660, minHeight: 360, idealHeight: 460)
-        .resizableSheet(minimumWidth: 540, minimumHeight: 340, language: model.language)
-        .task { runSummary() }
+        .frame(minWidth: 600, idealWidth: 680, minHeight: 380, idealHeight: 480)
+        .resizableSheet(minimumWidth: 560, minimumHeight: 350, language: model.language)
+        .task { runSummary(for: kind, force: false) }
+        .onChange(of: kind) { newKind in
+            if summaries[newKind] == nil && errors[newKind] == nil {
+                runSummary(for: newKind, force: false)
+            }
+        }
+        .onDisappear { summaryTask?.cancel() }
     }
 
-    private func runSummary() {
-        loading = true; error = nil
+    private func copyText(_ value: String, tag: String) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(value, forType: .string)
+        copiedTag = tag
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if copiedTag == tag { copiedTag = nil }
+        }
+    }
+
+    private func runSummary(for targetKind: AISummaryKind, force: Bool) {
+        if !force, summaries[targetKind] != nil { return }
+        summaryTask?.cancel()
+        loadingKind = targetKind
+        errors[targetKind] = nil
         let cfg = model.aiConfig
         let lang = model.language
-        Task {
+        summaryTask = Task {
             do {
-                let res = try await AIClientService.summarizeCommits(title: title, commitsText: commitsText, kind: kind, config: cfg, language: lang)
-                await MainActor.run { summary = res; loading = false }
+                let res = try await AIClientService.summarizeCommits(title: title, commitsText: commitsText, kind: targetKind, config: cfg, language: lang)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    summaries[targetKind] = res
+                    if loadingKind == targetKind { loadingKind = nil }
+                }
             } catch {
-                await MainActor.run { self.error = error.localizedDescription; loading = false }
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    errors[targetKind] = error.localizedDescription
+                    if loadingKind == targetKind { loadingKind = nil }
+                }
             }
         }
     }

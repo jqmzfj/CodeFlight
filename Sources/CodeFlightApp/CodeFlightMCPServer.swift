@@ -100,29 +100,37 @@ final class CodeFlightMCPServer: ObservableObject {
 
     nonisolated private func handleConnection(_ connection: NWConnection) {
         connection.start(queue: queue)
-        receiveHTTPRequest(on: connection, buffer: Data())
+        let idleTask = Task {
+            try? await Task.sleep(nanoseconds: 15_000_000_000)
+            guard !Task.isCancelled else { return }
+            connection.cancel()
+        }
+        receiveHTTPRequest(on: connection, buffer: Data(), idleTask: idleTask)
     }
 
-    nonisolated private func receiveHTTPRequest(on connection: NWConnection, buffer: Data) {
+    nonisolated private func receiveHTTPRequest(on connection: NWConnection, buffer: Data, idleTask: Task<Void, Never>) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
-            guard let self else { connection.cancel(); return }
-            if error != nil { connection.cancel(); return }
+            guard let self else { idleTask.cancel(); connection.cancel(); return }
+            if error != nil { idleTask.cancel(); connection.cancel(); return }
             var accumulated = buffer
             if let data { accumulated.append(data) }
             if accumulated.count > 2 * 1024 * 1024 {
+                idleTask.cancel()
                 self.sendHTTPResponse(connection: connection, status: "413 Payload Too Large", body: Data("{\"error\":\"Payload too large\"}".utf8))
                 return
             }
             if let parsed = Self.parseHTTPRequest(accumulated) {
+                idleTask.cancel()
                 Task { @MainActor [weak self] in
                     guard let self else { connection.cancel(); return }
                     let response = await self.processHTTPRequest(parsed)
                     self.sendHTTPResponse(connection: connection, status: response.status, body: response.body)
                 }
             } else if isComplete {
+                idleTask.cancel()
                 connection.cancel()
             } else {
-                self.receiveHTTPRequest(on: connection, buffer: accumulated)
+                self.receiveHTTPRequest(on: connection, buffer: accumulated, idleTask: idleTask)
             }
         }
     }
@@ -347,13 +355,26 @@ final class CodeFlightMCPServer: ObservableObject {
 
         switch name {
         case "list_projects":
-            let list = model.projects.map { p in
-                [
-                    "name": p.name,
-                    "path": p.path,
-                    "active": p.id == model.selectedProjectID,
-                    "isRunning": p.isRunning
-                ] as [String: Any]
+            let all = ProjectWindowManager.shared.allOpenProjects
+            let list: [[String: Any]]
+            if !all.isEmpty {
+                list = all.map { entry in
+                    [
+                        "name": entry.project.name,
+                        "path": entry.project.path,
+                        "active": entry.isActiveWindow,
+                        "isRunning": entry.project.isRunning
+                    ] as [String: Any]
+                }
+            } else {
+                list = model.projects.map { p in
+                    [
+                        "name": p.name,
+                        "path": p.path,
+                        "active": p.id == model.selectedProjectID,
+                        "isRunning": p.isRunning
+                    ] as [String: Any]
+                }
             }
             return (prettyJSON(["projects": list]), false)
 

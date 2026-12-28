@@ -125,10 +125,17 @@ struct CodeEditorSurface: NSViewRepresentable {
         private var lastReplaceID: UUID?
         private var highlightTask: Task<Void, Never>?
         private var scrollHighlightTask: Task<Void, Never>?
-        private var boundsObserver: NSObjectProtocol?
-        private var frameObserver: NSObjectProtocol?
+        nonisolated(unsafe) private var boundsObserver: NSObjectProtocol?
+        nonisolated(unsafe) private var frameObserver: NSObjectProtocol?
 
         init(_ parent: CodeEditorSurface) { self.parent = parent }
+
+        deinit {
+            highlightTask?.cancel()
+            scrollHighlightTask?.cancel()
+            if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+            if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
+        }
 
         func attach(textView: EditorTextView, scrollView: NSScrollView, gutter: EditorGutterView) {
             self.textView = textView

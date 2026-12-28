@@ -709,4 +709,44 @@ final class AIIntegrationAndMCPTests: XCTestCase {
         let upgraded = try String(contentsOf: skillURL, encoding: .utf8)
         XCTAssertTrue(upgraded.contains("http://127.0.0.1:47832/mcp"))
     }
+
+    @MainActor
+    func testCommitSanitizerEnforcesSingleLineNoScopeAndMarkdownStripperAndModelDeallocatesCleanly() {
+        // 1. Multi-line + scope parens + markdown + trailing period all collapsed to clean single line
+        let noisyCommit = """
+        ```
+        feat(ui): **新增**多项目独立窗口功能。
+
+        - 支持拖出独立窗口
+        - 支持拖动排序
+        ```
+        """
+        XCTAssertEqual(AIClientService.sanitizeCommitMessage(noisyCommit), "feat: 新增多项目独立窗口功能")
+
+        // 2. Markdown-to-plain-text stripper cleans headings, bold, code, links
+        let mdReport = """
+        ### 新增
+        - 完成 **Vue 大屏** `MenuRail.vue` 适配，详见 [文档](https://example.com)
+        """
+        let plain = AIClientService.stripMarkdownToPlainText(mdReport)
+        XCTAssertFalse(plain.contains("###"))
+        XCTAssertFalse(plain.contains("**"))
+        XCTAssertFalse(plain.contains("`"))
+        XCTAssertTrue(plain.contains("新增"))
+        XCTAssertTrue(plain.contains("Vue 大屏 MenuRail.vue"))
+        XCTAssertTrue(plain.contains("详见 文档"))
+
+        // 3. Split divider gutter hit target is generous (>= 7pt)
+        XCTAssertGreaterThanOrEqual(SplitSizing.divider, 7)
+
+        // 4. Detached WorkbenchModel releases cleanly with zero retain cycles after cleanupOnWindowClose()
+        weak var weakModel: WorkbenchModel?
+        autoreleasepool {
+            let detached = WorkbenchModel(restoringSession: false, ownsMCPServer: false)
+            weakModel = detached
+            detached.projects = [Project(name: "LeakCheck", path: "/tmp")]
+            detached.cleanupOnWindowClose()
+        }
+        XCTAssertNil(weakModel, "Detached WorkbenchModel must deallocate cleanly with zero memory leaks")
+    }
 }
