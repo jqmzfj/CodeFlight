@@ -466,7 +466,9 @@ struct GitChangesPanel: View {
         onToggleChecked: @escaping () -> Void
     ) -> some View {
         let isSelected = selection.contains(key)
-        let selectionFill = Color.accentColor.opacity(colorScheme == .dark ? 0.22 : 0.14)
+        let selectionFill = colorScheme == .dark
+            ? Color.white.opacity(0.085)
+            : Color.accentColor.opacity(0.11)
         return GitChangeRowView(
             change: change,
             staged: staged,
@@ -582,7 +584,9 @@ struct GitChangesPanel: View {
             } label: {
                 Image(systemName: allChecked ? "checkmark.square.fill" : (anyChecked ? "minus.square.fill" : "square"))
                     .font(.system(size: 11))
-                    .foregroundStyle(allChecked || anyChecked ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(allChecked || anyChecked
+                                     ? (colorScheme == .dark ? Color(red: 0.38, green: 0.60, blue: 0.86) : Color(red: 0.16, green: 0.45, blue: 0.80))
+                                     : Color.secondary)
             }
             .buttonStyle(.plain)
             .disabled(model.isGitBusy || checkable.isEmpty)
@@ -1399,6 +1403,7 @@ struct GitChangeRowView: View {
     let onPerformAction: (GitFileAction) -> Void
     let actionTitle: (GitFileAction) -> String
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var isHovering = false
 
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
@@ -1406,12 +1411,27 @@ struct GitChangeRowView: View {
     private var dir: String { change.path.contains("/") ? (change.path as NSString).deletingLastPathComponent : "" }
     private var isDeleted: Bool { change.state.contains("D") }
 
+    private var softCheckboxTint: Color {
+        colorScheme == .dark
+            ? Color(red: 0.38, green: 0.60, blue: 0.86)
+            : Color(red: 0.16, green: 0.45, blue: 0.80)
+    }
+
     private var textColor: Color {
-        if change.isConflicted { return Color.red }
-        if change.state == "??" { return Color.orange }
-        if change.state.hasPrefix("A") { return Color.green }
+        let dark = colorScheme == .dark
+        if change.isConflicted {
+            return dark ? Color(red: 0.88, green: 0.42, blue: 0.46) : Color(red: 0.79, green: 0.23, blue: 0.23)
+        }
+        if change.state == "??" {
+            return dark ? Color(red: 0.82, green: 0.60, blue: 0.40) : Color(red: 0.71, green: 0.36, blue: 0.10)
+        }
+        if change.state.hasPrefix("A") {
+            return dark ? Color(red: 0.45, green: 0.79, blue: 0.57) : Color(red: 0.17, green: 0.48, blue: 0.29)
+        }
         if isDeleted { return Color.secondary }
-        if change.state.contains("M") || staged { return Color.accentColor }
+        if change.state.contains("M") || staged {
+            return dark ? Color(red: 0.45, green: 0.67, blue: 0.90) : Color(red: 0.11, green: 0.39, blue: 0.72)
+        }
         return Color(nsColor: .labelColor)
     }
 
@@ -1420,7 +1440,7 @@ struct GitChangeRowView: View {
             Button(action: onToggleChecked) {
                 Image(systemName: checked ? "checkmark.square.fill" : "square")
                     .font(.system(size: 11))
-                    .foregroundStyle(checked ? Color.accentColor : Color.secondary.opacity(0.72))
+                    .foregroundStyle(checked ? softCheckboxTint : Color.secondary.opacity(0.72))
                     .frame(width: 14, height: 14)
             }
             .buttonStyle(.plain)
