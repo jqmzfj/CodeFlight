@@ -746,6 +746,15 @@ final class EditorTextView: NSTextView {
         return true
     }
 
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if !hasMarkedText(), isEditable, flags == .shift, (event.keyCode == 36 || event.keyCode == 76) {
+            openLineBelow()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
     override func insertNewline(_ sender: Any?) {
         if hasMarkedText() {
             super.insertNewline(sender)
@@ -1046,6 +1055,21 @@ final class EditorTextView: NSTextView {
         if item.action == #selector(redo(_:)) {
             return isEditable && (undoManager?.canRedo ?? false)
         }
+        if item.action == #selector(copy(_:)) {
+            return !string.isEmpty
+        }
+        if item.action == #selector(cut(_:)) {
+            return isEditable && !string.isEmpty
+        }
+        if item.action == #selector(toggleLineCommentAction(_:))
+            || item.action == #selector(duplicateLineAction(_:))
+            || item.action == #selector(deleteCurrentLinesAction(_:))
+            || item.action == #selector(openLineBelowAction(_:))
+            || item.action == #selector(openLineAboveAction(_:))
+            || item.action == #selector(moveLinesUpAction(_:))
+            || item.action == #selector(moveLinesDownAction(_:)) {
+            return isEditable
+        }
         return super.validateUserInterfaceItem(item)
     }
 
@@ -1057,6 +1081,18 @@ final class EditorTextView: NSTextView {
             return true
         }
         if window?.firstResponder === self {
+            if flags == .command, key == "c" {
+                copy(nil)
+                return true
+            }
+            if flags == .command, key == "x" {
+                cut(nil)
+                return true
+            }
+            if flags == .command, key == "v" {
+                paste(nil)
+                return true
+            }
             if flags == .command, key == "z" {
                 undo(nil)
                 return true

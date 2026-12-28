@@ -123,15 +123,23 @@ struct NativeFileTree: NSViewRepresentable {
         private var previewPath: String?
         private var navigationPath: String?
         private var focusRequest: UUID?
+        private var cachedGitStatusRoot: String?
+        private var cachedGitChangesKey: [GitChange] = []
+        private var cachedGitStatusColors: [String: NSColor] = [:]
 
         init(_ parent: NativeFileTree) {
             self.parent = parent
             super.init()
             data.didLoad = { [weak self] entry in
                 guard let self, let outline = self.outline else { return }
+                let previousRowPath = (outline.item(atRow: outline.selectedRow) as? FileTreeEntry)?.file.path
                 self.updating = true
                 outline.reloadItem(entry, reloadChildren: true)
                 self.restoreExpanded(entry.children ?? [])
+                // Preserve whatever row the user actively clicked while this folder was loading asynchronously.
+                if let previousRowPath, previousRowPath != self.navigationPath {
+                    self.navigationPath = previousRowPath
+                }
                 self.syncSelection()
                 self.updating = false
             }
@@ -140,6 +148,7 @@ struct NativeFileTree: NSViewRepresentable {
             self.parent = parent
             guard let outline else { return }
             outline.setAccessibilityLabel(text("项目文件", "Project files"))
+            rebuildGitStatusCacheIfNeeded()
             let nextPaths = parent.items.map(\.path)
             if project != parent.model.selectedProjectID || previewPath != parent.model.selectedFile {
                 previewPath = parent.model.selectedFile
@@ -266,32 +275,65 @@ struct NativeFileTree: NSViewRepresentable {
             cell.setAccessibilityLabel(name)
             cell.setAccessibilityValue(loading ? text("正在读取", "Loading") : "")
         }
-        private func statusColor(for file: FileItem) -> NSColor? {
-            guard let project = parent.model.selectedProject else { return nil }
+        private func rebuildGitStatusCacheIfNeeded() {
+            guard let project = parent.model.selectedProject else {
+                cachedGitStatusRoot = nil
+                cachedGitChangesKey = []
+                cachedGitStatusColors = [:]
+                return
+            }
             let root = URL(fileURLWithPath: project.path).standardizedFileURL.path
+            let changes = parent.model.gitChanges
+            if cachedGitStatusRoot == root && cachedGitChangesKey == changes { return }
+            cachedGitStatusRoot = root
+            cachedGitChangesKey = changes
+
+            // Precompute O(1) lookup for files and all ancestor directories (priority: conflict > modified > added > untracked > deleted).
+            var priorities: [String: Int] = [:]
+            func record(_ relativePath: String, priority: Int) {
+                if let existing = priorities[relativePath], existing >= priority { return }
+                priorities[relativePath] = priority
+            }
+            func priorityFor(_ change: GitChange) -> Int {
+                if change.isConflicted { return 5 }
+                if change.state == "??" { return 2 }
+                if change.state.hasPrefix("A") { return 3 }
+                if change.state.contains("D") { return 1 }
+                return 4 // modified / staged
+            }
+            for change in changes {
+                let p = priorityFor(change)
+                for rel in [change.path, change.originalPath].compactMap({ $0 }) where !rel.isEmpty {
+                    record(rel, priority: p)
+                    var dir = (rel as NSString).deletingLastPathComponent
+                    while !dir.isEmpty && dir != "." && dir != "/" {
+                        record(dir, priority: p)
+                        let next = (dir as NSString).deletingLastPathComponent
+                        if next == dir { break }
+                        dir = next
+                    }
+                }
+            }
+            var colors: [String: NSColor] = [:]
+            colors.reserveCapacity(priorities.count)
+            for (rel, p) in priorities {
+                switch p {
+                case 5: colors[rel] = .systemRed
+                case 4: colors[rel] = .controlAccentColor
+                case 3: colors[rel] = .systemGreen
+                case 2: colors[rel] = .systemOrange
+                case 1: colors[rel] = .secondaryLabelColor
+                default: break
+                }
+            }
+            cachedGitStatusColors = colors
+        }
+
+        private func statusColor(for file: FileItem) -> NSColor? {
+            guard let root = cachedGitStatusRoot, !cachedGitStatusColors.isEmpty else { return nil }
             let path = URL(fileURLWithPath: file.path).standardizedFileURL.path
             let relative = path.hasPrefix(root + "/") ? String(path.dropFirst(root.count + 1)) : path
-            var hasModified = false
-            var hasAdded = false
-            var hasUntracked = false
-            var hasDeleted = false
-            let directoryPrefix = relative + "/"
-            for change in parent.model.gitChanges {
-                let matches = change.path == relative || change.originalPath == relative ||
-                    (file.isDirectory && (change.path.hasPrefix(directoryPrefix) || change.originalPath?.hasPrefix(directoryPrefix) == true))
-                guard matches else { continue }
-                if change.isConflicted { return .systemRed }
-                if change.state == "??" { hasUntracked = true }
-                else if change.state.hasPrefix("A") { hasAdded = true }
-                else if change.state.contains("D") { hasDeleted = true }
-                else { hasModified = true }
-            }
-            // CodeFlight native macOS semantic Git status colors (adapts cleanly to Light/Dark & system accent).
-            if hasModified { return .controlAccentColor }
-            if hasAdded { return .systemGreen }
-            if hasUntracked { return .systemOrange }
-            if hasDeleted { return .secondaryLabelColor }
-            return nil
+            return cachedGitStatusColors[relative]
         }
         func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool { (item as? FileTreeEntry)?.isLimitNotice != true }
         func outlineView(_ outlineView: NSOutlineView, typeSelectStringFor tableColumn: NSTableColumn?, item: Any) -> String? {
@@ -314,9 +356,14 @@ struct NativeFileTree: NSViewRepresentable {
             openSelection()
         }
         @objc func doubleClick(_ sender: Any?) {
-            guard let outline,
-                  let entry = outline.item(atRow: outline.selectedRow) as? FileTreeEntry,
-                  !entry.isLimitNotice else { return }
+            guard let outline else { return }
+            let targetRow = outline.clickedRow
+            guard targetRow >= 0,
+                  let entry = outline.item(atRow: targetRow) as? FileTreeEntry,
+                  !entry.isLimitNotice,
+                  outline.doubleClickConfirmedPath == entry.file.path else {
+                return
+            }
             if entry.file.isDirectory {
                 if outline.isItemExpanded(entry) {
                     outline.collapseItem(entry)
@@ -395,6 +442,33 @@ final class FileOutlineView: NSOutlineView {
     var makeMenu: ((Int) -> NSMenu?)?
     var openSelection: (() -> Void)?
     private let horizontalInset: CGFloat = 6
+    private var lastSingleClickPath: String?
+    private(set) var doubleClickConfirmedPath: String?
+
+    /// Prevents rapid cross-row single clicks (within macOS's double-click interval)
+    /// from triggering a stale double-click on the previously clicked folder.
+    @discardableResult
+    func recordClick(onPath clickedPath: String?, clickCount: Int) -> Bool {
+        guard let clickedPath else {
+            lastSingleClickPath = nil
+            doubleClickConfirmedPath = nil
+            return false
+        }
+        if clickCount >= 2 && lastSingleClickPath == clickedPath {
+            doubleClickConfirmedPath = clickedPath
+            return true
+        }
+        lastSingleClickPath = clickedPath
+        doubleClickConfirmedPath = nil
+        return false
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let clickedRow = row(at: convert(event.locationInWindow, from: nil))
+        let clickedPath = clickedRow >= 0 ? (item(atRow: clickedRow) as? FileTreeEntry)?.file.path : nil
+        _ = recordClick(onPath: clickedPath, clickCount: event.clickCount)
+        super.mouseDown(with: event)
+    }
 
     override func frameOfOutlineCell(atRow row: Int) -> NSRect {
         var frame = super.frameOfOutlineCell(atRow: row)

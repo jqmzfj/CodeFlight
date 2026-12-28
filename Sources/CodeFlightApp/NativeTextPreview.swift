@@ -656,6 +656,7 @@ final class CodeLayoutManager: NSLayoutManager {
 /// estimates must not prevent a keyboard insertion point from being revealed
 /// at the document's known fixed row position.
 final class CodeTextView: NSTextView {
+    private static let wholeLinePasteboardType = NSPasteboard.PasteboardType("com.codeflight.wholeLineCopy")
     var onRevealInsertionPoint: ((Int) -> Void)?
     var traceDocumentID: UUID?
     override func draw(_ dirtyRect: NSRect) {
@@ -667,6 +668,32 @@ final class CodeTextView: NSTextView {
     override func scrollRangeToVisible(_ range: NSRange) {
         super.scrollRangeToVisible(range)
         if range.length == 0 { onRevealInsertionPoint?(range.location) }
+    }
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(copy(_:)) {
+            return !string.isEmpty
+        }
+        return super.validateUserInterfaceItem(item)
+    }
+    override func copy(_ sender: Any?) {
+        if selectedRange().length == 0, !string.isEmpty {
+            let line = EditorSmartEditing.wholeLineCopyText(in: string, cursorUTF16: selectedRange().location)
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(line, forType: .string)
+            pb.setString("1", forType: Self.wholeLinePasteboardType)
+            return
+        }
+        super.copy(sender)
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if window?.firstResponder === self, flags == .command, key == "c" {
+            copy(nil)
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
     }
 }
 

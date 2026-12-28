@@ -3756,34 +3756,34 @@ struct WorkbenchCommands: Commands {
             }
         }
         CommandMenu(Copy.t("编辑器", "Editor", language: model.language)) {
-            Button(Copy.t("切换行注释", "Toggle Line Comment", language: model.language)) {
+            Button(Copy.t("切换行注释 (⌘/)", "Toggle Line Comment (⌘/)", language: model.language)) {
                 NSApp.sendAction(#selector(EditorTextView.toggleLineCommentAction(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut("/", modifiers: .command).disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("向下复制当前行 / 选区", "Duplicate Line or Selection", language: model.language)) {
+            .disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("向下复制当前行 / 选区 (⌘D)", "Duplicate Line or Selection (⌘D)", language: model.language)) {
                 NSApp.sendAction(#selector(EditorTextView.duplicateLineAction(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut("d", modifiers: .command).disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("删除当前行", "Delete Line", language: model.language)) {
+            .disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("删除当前行 (⌘⌫)", "Delete Line (⌘⌫)", language: model.language)) {
                 NSApp.sendAction(#selector(EditorTextView.deleteCurrentLinesAction(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut(.delete, modifiers: .command).disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("在下方另起新行", "Open Line Below", language: model.language)) {
+            .disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("在下方另起新行 (⇧↵)", "Open Line Below (⇧↵)", language: model.language)) {
                 NSApp.sendAction(#selector(EditorTextView.openLineBelowAction(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut(.return, modifiers: .shift).disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("在上方另起新行", "Open Line Above", language: model.language)) {
+            .disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("在上方另起新行 (⌥⌘↵)", "Open Line Above (⌥⌘↵)", language: model.language)) {
                 NSApp.sendAction(#selector(EditorTextView.openLineAboveAction(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut(.return, modifiers: [.command, .option]).disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("上移当前行", "Move Line Up", language: model.language)) {
+            .disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("上移当前行 (⌥⇧↑)", "Move Line Up (⌥⇧↑)", language: model.language)) {
                 NSApp.sendAction(#selector(EditorTextView.moveLinesUpAction(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut(.upArrow, modifiers: [.option, .shift]).disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("下移当前行", "Move Line Down", language: model.language)) {
+            .disabled(!model.shouldUseInlineEditor)
+            Button(Copy.t("下移当前行 (⌥⇧↓)", "Move Line Down (⌥⇧↓)", language: model.language)) {
                 NSApp.sendAction(#selector(EditorTextView.moveLinesDownAction(_:)), to: nil, from: nil)
             }
-            .keyboardShortcut(.downArrow, modifiers: [.option, .shift]).disabled(!model.shouldUseInlineEditor)
+            .disabled(!model.shouldUseInlineEditor)
             Divider()
             Button(Copy.t("查找并替换…", "Find and Replace…", language: model.language)) { model.openReplaceRequest = UUID() }
                 .keyboardShortcut("f", modifiers: [.command, .option]).disabled(!model.shouldUseInlineEditor)

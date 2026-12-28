@@ -749,4 +749,59 @@ final class AIIntegrationAndMCPTests: XCTestCase {
         }
         XCTAssertNil(weakModel, "Detached WorkbenchModel must deallocate cleanly with zero memory leaks")
     }
+
+    @MainActor
+    func testEditorAndReadOnlyViewsValidateAndExecuteWholeLineCopyCutPasteAndFileTreeBlocksCrossRowDoubleClick() {
+        _ = NSApplication.shared
+
+        // 1. EditorTextView validates Copy/Cut even with empty selection (length == 0)
+        let storage = NSTextStorage()
+        let layoutManager = NSLayoutManager()
+        storage.addLayoutManager(layoutManager)
+        let container = NSTextContainer(size: NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude))
+        layoutManager.addTextContainer(container)
+        let editor = EditorTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200), textContainer: container)
+        editor.isEditable = true
+        editor.string = "    let first = 1\n    let second = 2\n"
+        editor.setSelectedRange(NSRange(location: 8, length: 0))
+
+        let copyItem = NSMenuItem(title: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        let cutItem = NSMenuItem(title: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        XCTAssertTrue(editor.validateUserInterfaceItem(copyItem), "Copy must stay enabled on empty selection for whole-line copy")
+        XCTAssertTrue(editor.validateUserInterfaceItem(cutItem), "Cut must stay enabled on empty selection for whole-line cut")
+
+        editor.copy(nil)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "    let first = 1\n")
+
+        // Paste whole line on line 2 (middle of line) -> inserts cleanly ABOVE line 2 without splitting it
+        editor.setSelectedRange(NSRange(location: 24, length: 0))
+        editor.paste(nil)
+        XCTAssertEqual(editor.string, "    let first = 1\n    let first = 1\n    let second = 2\n")
+
+        // Cut with empty selection removes current line
+        editor.setSelectedRange(NSRange(location: 4, length: 0))
+        editor.cut(nil)
+        XCTAssertEqual(editor.string, "    let first = 1\n    let second = 2\n")
+
+        // 2. Read-only CodeTextView also validates & executes whole-line copy on empty selection
+        let preview = CodeTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        preview.isEditable = false
+        preview.string = "alpha line\nbeta line\n"
+        preview.setSelectedRange(NSRange(location: 14, length: 0))
+        XCTAssertTrue(preview.validateUserInterfaceItem(copyItem))
+        preview.copy(nil)
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), "beta line\n")
+
+        // 3. FileOutlineView blocks cross-row rapid clicks from being misclassified as double-click on previous folder
+        let outline = FileOutlineView()
+        XCTAssertFalse(outline.recordClick(onPath: "/repo/folderA", clickCount: 1))
+        XCTAssertNil(outline.doubleClickConfirmedPath)
+        // Rapidly clicking another file within macOS double-click interval arrives with clickCount == 2
+        XCTAssertFalse(outline.recordClick(onPath: "/repo/fileB.swift", clickCount: 2))
+        XCTAssertNil(outline.doubleClickConfirmedPath)
+        // Double-clicking the SAME folder confirms double-click
+        XCTAssertFalse(outline.recordClick(onPath: "/repo/folderA", clickCount: 1))
+        XCTAssertTrue(outline.recordClick(onPath: "/repo/folderA", clickCount: 2))
+        XCTAssertEqual(outline.doubleClickConfirmedPath, "/repo/folderA")
+    }
 }
