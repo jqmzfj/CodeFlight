@@ -467,8 +467,8 @@ struct GitChangesPanel: View {
     ) -> some View {
         let isSelected = selection.contains(key)
         let selectionFill = colorScheme == .dark
-            ? Color.white.opacity(0.085)
-            : Color.accentColor.opacity(0.11)
+            ? Color(red: 0.165, green: 0.231, blue: 0.322)
+            : Color(red: 0.851, green: 0.906, blue: 0.980)
         return GitChangeRowView(
             change: change,
             staged: staged,
@@ -585,7 +585,7 @@ struct GitChangesPanel: View {
                 Image(systemName: allChecked ? "checkmark.square.fill" : (anyChecked ? "minus.square.fill" : "square"))
                     .font(.system(size: 11))
                     .foregroundStyle(allChecked || anyChecked
-                                     ? (colorScheme == .dark ? Color(red: 0.38, green: 0.60, blue: 0.86) : Color(red: 0.16, green: 0.45, blue: 0.80))
+                                     ? (colorScheme == .dark ? Color(red: 0.231, green: 0.510, blue: 0.965) : Color(red: 0.118, green: 0.431, blue: 0.922))
                                      : Color.secondary)
             }
             .buttonStyle(.plain)
@@ -1413,8 +1413,8 @@ struct GitChangeRowView: View {
 
     private var softCheckboxTint: Color {
         colorScheme == .dark
-            ? Color(red: 0.38, green: 0.60, blue: 0.86)
-            : Color(red: 0.16, green: 0.45, blue: 0.80)
+            ? Color(red: 0.231, green: 0.510, blue: 0.965)
+            : Color(red: 0.118, green: 0.431, blue: 0.922)
     }
 
     private var textColor: Color {
@@ -1430,7 +1430,7 @@ struct GitChangeRowView: View {
         }
         if isDeleted { return Color.secondary }
         if change.state.contains("M") || staged {
-            return dark ? Color(red: 0.45, green: 0.67, blue: 0.90) : Color(red: 0.11, green: 0.39, blue: 0.72)
+            return dark ? Color(red: 0.392, green: 0.710, blue: 0.965) : Color(red: 0.043, green: 0.369, blue: 0.780)
         }
         return Color(nsColor: .labelColor)
     }
