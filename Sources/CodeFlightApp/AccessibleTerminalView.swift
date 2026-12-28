@@ -6,6 +6,16 @@ import SwiftTerm
 @MainActor
 final class WorkbenchTerminalView: LocalProcessTerminalView {
     private var notificationTask: Task<Void, Never>?
+    private var lastEffectiveDark: Bool?
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if lastEffectiveDark != isDark {
+            lastEffectiveDark = isDark
+            TerminalThemePalette.apply(to: self, isDark: isDark)
+        }
+    }
 
     func configureAccessibility(title: String, language: AppLanguage) {
         setAccessibilityElement(true)

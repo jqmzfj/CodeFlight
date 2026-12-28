@@ -19,6 +19,8 @@ final class WorkbenchTerminalSession: NSObject, ObservableObject, Identifiable, 
         title = "Terminal \(number)"
         view = WorkbenchTerminalView(frame: CGRect(x: 0, y: 0, width: 800, height: 240), font: .monospacedSystemFont(ofSize: 12, weight: .regular), options: TerminalOptions(scrollback: 2000))
         super.init()
+        let initialDark = (NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+        TerminalThemePalette.apply(to: view, isDark: initialDark)
         view.configureAccessibility(title: title, language: .chinese)
         view.processDelegate = self
         var env = ProcessInfo.processInfo.environment
@@ -118,8 +120,9 @@ final class WorkbenchTerminals: ObservableObject {
         sessions[project.id, default: []].append(session)
         selection[project.id] = session.id
         if let initialCommand, !initialCommand.isEmpty {
-            Task { @MainActor in
+            Task { @MainActor [weak session] in
                 try? await Task.sleep(nanoseconds: 350_000_000)
+                guard let session, !session.ended else { return }
                 session.view.send(txt: initialCommand + "\n")
             }
         }
@@ -184,31 +187,55 @@ final class WorkbenchTerminals: ObservableObject {
     func closeAll() { Array(sessions.keys).forEach(closeProject) }
 }
 
-private struct TerminalSurface: NSViewRepresentable {
-    @ObservedObject var session: WorkbenchTerminalSession
-    @Environment(\.colorScheme) var colorScheme
-    let language: AppLanguage
-    func makeNSView(context: Context) -> LocalProcessTerminalView {
-        DispatchQueue.main.async { session.view.window?.makeFirstResponder(session.view) }
-        return session.view
+/// Explicit static sRGB terminal color palette so SwiftTerm's eager color
+/// conversion (`getTerminalColor()` / `layer?.backgroundColor`) NEVER resolves
+/// a dynamic NSColor against the wrong system appearance (eliminating white-on-white
+/// in Dark Mode and black-on-black in Light Mode).
+enum TerminalThemePalette {
+    static func backgroundColor(isDark: Bool) -> NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.118, green: 0.122, blue: 0.133, alpha: 1) // #1E1F22 matching editor dark
+            : NSColor(srgbRed: 1.000, green: 1.000, blue: 1.000, alpha: 1) // #FFFFFF matching editor light
     }
-    func updateNSView(_ view: LocalProcessTerminalView, context: Context) {
-        session.view.configureAccessibility(title: session.title, language: language)
-        let appearanceName: NSAppearance.Name = colorScheme == .dark ? .darkAqua : .aqua
+
+    static func foregroundColor(isDark: Bool) -> NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.850, green: 0.870, blue: 0.900, alpha: 1)
+            : NSColor(srgbRed: 0.120, green: 0.130, blue: 0.150, alpha: 1)
+    }
+
+    static func caretColor(isDark: Bool) -> NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.392, green: 0.710, blue: 0.965, alpha: 1)
+            : NSColor(srgbRed: 0.043, green: 0.369, blue: 0.780, alpha: 1)
+    }
+
+    static func selectionColor(isDark: Bool) -> NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.165, green: 0.231, blue: 0.322, alpha: 1)
+            : NSColor(srgbRed: 0.851, green: 0.906, blue: 0.980, alpha: 1)
+    }
+
+    @MainActor
+    static func apply(to view: LocalProcessTerminalView, isDark: Bool) {
+        let appearanceName: NSAppearance.Name = isDark ? .darkAqua : .aqua
         if view.appearance?.name != appearanceName {
             view.appearance = NSAppearance(named: appearanceName)
         }
-        // Apply the palette on every update. SwiftTerm may create its backing
-        // layer after the first appearance pass; guarding the whole update can
-        // leave a fresh light terminal with a white-on-white prompt.
-        let isDark = colorScheme == .dark
-        view.nativeForegroundColor = isDark ? NSColor(srgbRed: 0.85, green: 0.87, blue: 0.90, alpha: 1) : NSColor(srgbRed: 0.12, green: 0.13, blue: 0.15, alpha: 1)
-        view.nativeBackgroundColor = WorkbenchChrome.editorColor
-        view.installColors(Self.ansiPalette(dark: isDark))
+        let bg = backgroundColor(isDark: isDark)
+        let fg = foregroundColor(isDark: isDark)
+        view.wantsLayer = true
+        view.nativeBackgroundColor = bg
+        view.nativeForegroundColor = fg
+        view.caretColor = caretColor(isDark: isDark)
+        view.selectedTextBackgroundColor = selectionColor(isDark: isDark)
+        view.installColors(ansiPalette(dark: isDark))
+        view.layer?.backgroundColor = bg.cgColor
+        view.needsDisplay = true
     }
 
     /// Harmonized 16-color ANSI palette tuned for both Xcode Light & Dark surfaces.
-    private static func ansiPalette(dark: Bool) -> [SwiftTerm.Color] {
+    static func ansiPalette(dark: Bool) -> [SwiftTerm.Color] {
         func rgb(_ r: UInt16, _ g: UInt16, _ b: UInt16) -> SwiftTerm.Color {
             SwiftTerm.Color(red: r * 257, green: g * 257, blue: b * 257)
         }
@@ -227,6 +254,29 @@ private struct TerminalSurface: NSViewRepresentable {
                 rgb(36, 118, 224), rgb(164, 68, 198),  rgb(0, 146, 182),   rgb(28, 30, 34)
             ]
         }
+    }
+}
+
+private struct TerminalSurface: NSViewRepresentable {
+    @ObservedObject var session: WorkbenchTerminalSession
+    @Environment(\.colorScheme) var colorScheme
+    let language: AppLanguage
+
+    func makeNSView(context: Context) -> LocalProcessTerminalView {
+        let isDark = colorScheme == .dark
+        session.view.configureAccessibility(title: session.title, language: language)
+        TerminalThemePalette.apply(to: session.view, isDark: isDark)
+        DispatchQueue.main.async { [weak view = session.view] in
+            guard let view else { return }
+            TerminalThemePalette.apply(to: view, isDark: isDark)
+            view.window?.makeFirstResponder(view)
+        }
+        return session.view
+    }
+
+    func updateNSView(_ view: LocalProcessTerminalView, context: Context) {
+        session.view.configureAccessibility(title: session.title, language: language)
+        TerminalThemePalette.apply(to: view, isDark: colorScheme == .dark)
     }
 }
 

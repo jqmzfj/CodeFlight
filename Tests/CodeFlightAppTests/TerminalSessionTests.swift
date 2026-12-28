@@ -116,4 +116,48 @@ final class TerminalSessionTests: XCTestCase {
         model.terminals.closeAll()
         try await waitUntil { !model.terminals.hasSessions }
     }
+
+    func testTerminalThemePaletteUsesStaticSRGBAndHighContrastAcrossOppositeSystemAppearances() async throws {
+        _ = NSApplication.shared
+        let store = WorkbenchTerminals()
+        let project = Project(name: "terminal-theme-qa", path: root)
+        store.add(project: project)
+        defer { store.closeAll() }
+        let session = try XCTUnwrap(store.sessions[project.id]?.first)
+
+        func luminance(_ color: NSColor) throws -> CGFloat {
+            let srgb = try XCTUnwrap(color.usingColorSpace(.sRGB))
+            return 0.2126 * srgb.redComponent + 0.7152 * srgb.greenComponent + 0.0722 * srgb.blueComponent
+        }
+
+        // 1. Force system drawing appearance to LIGHT (.aqua) while applying DARK terminal palette.
+        //    Previously, dynamic WorkbenchChrome.editorColor resolved to pure white -> white-on-white!
+        NSAppearance(named: .aqua)?.performAsCurrentDrawingAppearance {
+            TerminalThemePalette.apply(to: session.view, isDark: true)
+        }
+        let darkBgLum = try luminance(session.view.nativeBackgroundColor)
+        let darkFgLum = try luminance(session.view.nativeForegroundColor)
+        XCTAssertLessThan(darkBgLum, 0.20, "Dark terminal background must stay dark even under light system appearance")
+        XCTAssertGreaterThan(darkFgLum, 0.75, "Dark terminal foreground must stay bright")
+        XCTAssertEqual(session.view.layer?.backgroundColor, TerminalThemePalette.backgroundColor(isDark: true).cgColor)
+
+        // 2. Force system drawing appearance to DARK (.darkAqua) while applying LIGHT terminal palette.
+        //    Prevents inverted black-on-black in Light Mode when macOS system is Dark!
+        NSAppearance(named: .darkAqua)?.performAsCurrentDrawingAppearance {
+            TerminalThemePalette.apply(to: session.view, isDark: false)
+        }
+        let lightBgLum = try luminance(session.view.nativeBackgroundColor)
+        let lightFgLum = try luminance(session.view.nativeForegroundColor)
+        XCTAssertGreaterThan(lightBgLum, 0.95, "Light terminal background must stay white even under dark system appearance")
+        XCTAssertLessThan(lightFgLum, 0.20, "Light terminal foreground must stay dark")
+        XCTAssertEqual(session.view.layer?.backgroundColor, TerminalThemePalette.backgroundColor(isDark: false).cgColor)
+
+        // 3. Toggle back to Dark and confirm live switch updates cleanly.
+        TerminalThemePalette.apply(to: session.view, isDark: true)
+        XCTAssertLessThan(try luminance(session.view.nativeBackgroundColor), 0.20)
+        XCTAssertGreaterThan(try luminance(session.view.nativeForegroundColor), 0.75)
+
+        store.closeAll()
+        try await waitUntil { !store.hasSessions }
+    }
 }

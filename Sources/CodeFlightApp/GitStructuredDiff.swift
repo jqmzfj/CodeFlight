@@ -66,7 +66,9 @@ struct GitStructuredDiff: View {
                                 dimension: Binding(get: { leftWidth }, set: { leftFraction = Double($0 / columnSpace) }),
                                 range: 180...(columnSpace - 180), reset: { leftFraction = 0.5 })
                                 .frame(width: SplitSizing.divider)
-                                .offset(x: leftWidth - 2)
+                                .frame(maxHeight: .infinity)
+                                .offset(x: leftWidth - SplitSizing.divider / 2)
+                                .zIndex(20)
                         }
                     }
                     .background {

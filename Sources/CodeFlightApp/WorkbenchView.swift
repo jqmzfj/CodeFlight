@@ -97,6 +97,9 @@ struct WorkbenchView: View {
                     SplitDivider(axis: .vertical, dimension: $toolRailWidth, range: 36...72,
                                  reset: { toolRailWidth = 38 },
                                  commit: { UserDefaults.standard.set(toolRailWidth, forKey: "layout.toolRailWidth") })
+                        .frame(width: SplitSizing.divider)
+                        .frame(maxHeight: .infinity)
+                        .zIndex(20)
                     if bottomToolExpanded {
                         WorkbenchSplit("main.bottom.\(bottomTool.rawValue)", axis: .horizontal,
                             initial: bottomTool == .gitTree ? 280 : 180, minimum: 160, otherMinimum: upperWorkspaceMinimumHeight,
