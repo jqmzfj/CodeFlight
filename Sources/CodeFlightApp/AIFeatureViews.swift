@@ -579,8 +579,9 @@ struct AICodeReviewSheet: View {
                 Spacer()
                 if !issues.isEmpty {
                     Button(copiedNotice ? text("已复制修复指令", "Copied") : text("复制选中问题给外部 AI 去修改", "Copy Selected for External AI")) {
-                        let chosen = issues.filter { selectedIDs.contains($0.id) }
-                        let targets = chosen.isEmpty ? issues : chosen
+                        let unresolved = issues.filter { !model.resolvedAIReviewIssueIDs.contains($0.id) }
+                        let chosen = unresolved.filter { selectedIDs.contains($0.id) }
+                        let targets = chosen.isEmpty ? (unresolved.isEmpty ? issues : unresolved) : chosen
                         let prompt = AIClientService.formatFindingsPrompt(
                             projectPath: projectPath,
                             issues: targets,
@@ -614,7 +615,8 @@ struct AICodeReviewSheet: View {
 
     private func issueCard(_ issue: AICodeReviewIssue) -> some View {
         let checked = selectedIDs.contains(issue.id)
-        let color: Color = issue.severity == .high ? .red : issue.severity == .medium ? .orange : .blue
+        let resolved = model.resolvedAIReviewIssueIDs.contains(issue.id)
+        let color: Color = resolved ? .secondary : (issue.severity == .high ? .red : issue.severity == .medium ? .orange : .blue)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button {
@@ -624,14 +626,32 @@ struct AICodeReviewSheet: View {
                         .foregroundStyle(checked ? Color.accentColor : .secondary)
                 }.buttonStyle(.plain)
 
-                Text(issue.severity.badge(model.language))
+                Text(resolved ? text("已处理", "Resolved") : issue.severity.badge(model.language))
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(color)
+                    .foregroundStyle(resolved ? .green : color)
                     .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(color.opacity(0.12), in: Capsule())
+                    .background((resolved ? Color.green : color).opacity(0.12), in: Capsule())
 
-                Text(issue.title).font(.system(size: 12, weight: .semibold)).lineLimit(2)
+                Text(issue.title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .strikethrough(resolved, color: .secondary)
+                    .foregroundStyle(resolved ? .secondary : .primary)
+                    .lineLimit(2)
                 Spacer()
+
+                Button {
+                    model.toggleAIReviewIssueResolved(issue.id)
+                    if model.resolvedAIReviewIssueIDs.contains(issue.id) {
+                        selectedIDs.remove(issue.id)
+                    }
+                } label: {
+                    Label(resolved ? text("恢复", "Reopen") : text("标记已处理", "Resolve"),
+                          systemImage: resolved ? "arrow.uturn.backward.circle" : "checkmark.circle")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(resolved ? Color.secondary : Color.green)
+                }
+                .buttonStyle(.plain)
+                .help(text("标记为已处理/忽略后，MCP 不会再重复推送给外部 AI", "Resolved issues are excluded from MCP get_latest_ai_findings"))
 
                 if !issue.file.isEmpty {
                     Button(issue.line.map { "\(URL(fileURLWithPath: issue.file).lastPathComponent):\($0)" } ?? URL(fileURLWithPath: issue.file).lastPathComponent) {
@@ -650,6 +670,7 @@ struct AICodeReviewSheet: View {
             }
         }
         .padding(10)
+        .opacity(resolved ? 0.62 : 1.0)
         .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
     }
@@ -690,6 +711,7 @@ struct AICodeReviewSheet: View {
                     selectedIDs = Set(found.filter { $0.severity != .low }.map(\.id))
                     if model.selectedProject?.path == projectPath {
                         model.latestAIReviewIssues = found
+                        model.resolvedAIReviewIssueIDs.removeAll()
                     }
                     loading = false
                 }

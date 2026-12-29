@@ -161,6 +161,12 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
     /// from `sourceModel` into `targetModel` without terminating any running processes.
     func migrateProject(_ project: Project, from sourceModel: WorkbenchModel, to targetModel: WorkbenchModel) {
         if let tasks = sourceModel.runningTasks.removeValue(forKey: project.id) {
+            for t in tasks {
+                let text = sourceModel.runLogStore.output(for: t)
+                let trunc = sourceModel.runLogStore.isTruncated(for: t)
+                targetModel.runLogStore.update(taskID: t.id, text: text, isTruncated: trunc)
+                sourceModel.runLogStore.remove(taskID: t.id)
+            }
             targetModel.runningTasks[project.id, default: []].append(contentsOf: tasks)
         }
         sourceModel.terminals.transferProject(project.id, to: targetModel.terminals)

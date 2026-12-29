@@ -447,11 +447,13 @@ enum CodeFlightSkillInstaller {
         - If unreachable, ask the user to open **CodeFlight → 设置 (⌘,) → 外部 AI 工具 (MCP)** and enable the MCP switch, then copy the Bearer Token configuration.
 
         ## Recommended Workflows
-        1. **Inspect Live Dev Server Logs (avoid spawning duplicate servers)**:
-           - Call `list_running_tasks` → `get_run_logs(tailLines: 120)` (with optional `filter`).
+        1. **Inspect Live Dev Server & Terminal Logs (avoid spawning duplicate servers)**:
+           - All project-scoped tools accept optional `project_name` or `project_path` and work across detached windows too.
+           - Call `list_running_tasks` (includes auto-detected `detectedPorts` / `primaryURL`) → `get_run_logs(tailLines: 120, filter?)`.
+           - If the user ran commands manually in CodeFlight's interactive terminal, call `get_terminal_sessions` → `get_terminal_output(tailLines: 100)`.
            - After editing backend/config files, call `restart_running_task` and re-read `get_run_logs` to verify startup.
         2. **Fix Issues Scanned by CodeFlight's Built-In AI**:
-           - Call `get_latest_ai_findings` to pull the structured list of `file:line`, severity, and suggestions from CodeFlight's latest pre-commit review or run-log diagnosis.
+           - Call `get_latest_ai_findings` (returns unresolved issues by default; pass `include_resolved: true` if needed) to pull the structured list of `file:line`, severity, and details.
            - Apply fixes in the workspace, restart the server if needed, and call `open_diff(path)` or `open_file(path, line)` so the user can visually review the change.
         3. **User-Confirmed Git Push**:
            - Never attempt silent `git push` or force-push through CodeFlight MCP.

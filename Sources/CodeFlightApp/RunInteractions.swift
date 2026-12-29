@@ -26,8 +26,8 @@ extension WorkbenchModel {
         else { runCommand() }
     }
 
-    func rerunTask(_ taskID: UUID) {
-        guard !isTerminating, let projectID = selectedProjectID,
+    func rerunTask(_ taskID: UUID, projectID targetProjectID: UUID? = nil) {
+        guard !isTerminating, let projectID = targetProjectID ?? selectedProjectID,
               let task = runningTasks[projectID]?.first(where: { $0.id == taskID }),
               !task.isStopping, !restartingTaskIDs.contains(taskID) else { return }
         if task.isRunning { stopTask(taskID, projectID: projectID) }
@@ -56,12 +56,13 @@ extension WorkbenchModel {
     func selectTask(_ taskID: UUID) {
         guard let id = selectedProjectID, let task = runningTasks[id]?.first(where: { $0.id == taskID }) else { return }
         selectedTaskIDs[id] = taskID
-        commandOutput = task.output
+        commandOutput = runLogStore.output(for: task)
     }
 
     func clearTaskOutput(_ taskID: UUID) {
         guard let id = selectedProjectID, let index = runningTasks[id]?.firstIndex(where: { $0.id == taskID }) else { return }
         runOutputStreams[taskID]?.clear()
+        runLogStore.clear(taskID: taskID)
         runningTasks[id]?[index].output = ""
         runningTasks[id]?[index].logWasTruncated = false
         runningTasks[id]?[index].logWasCleared = true
@@ -73,6 +74,7 @@ extension WorkbenchModel {
               runningTasks[id]?.contains(where: { $0.id == taskID && !$0.isRunning }) == true,
               !restartingTaskIDs.contains(taskID) else { return }
         runningTasks[id]?.removeAll { $0.id == taskID }
+        runLogStore.remove(taskID: taskID)
         if selectedTaskIDs[id] == taskID {
             selectedTaskIDs[id] = runningTasks[id]?.last?.id
         }
@@ -143,9 +145,16 @@ struct RunToolbar: View {
 
 struct ProcessTool: View {
     @ObservedObject var model: WorkbenchModel
+    @ObservedObject private var runLogStore: RunLogBufferStore
     var onHide: (() -> Void)? = nil
     @State private var search = ""
     @State private var followsOutput = true
+
+    init(model: WorkbenchModel, onHide: (() -> Void)? = nil) {
+        self.model = model
+        self._runLogStore = ObservedObject(wrappedValue: model.runLogStore)
+        self.onHide = onHide
+    }
     private func text(_ zh: String, _ en: String) -> String { Copy.t(zh, en, language: model.language) }
     private var tasks: [RunningTask] { model.selectedProjectID.flatMap { model.runningTasks[$0] } ?? [] }
     private var selected: RunningTask? {
@@ -258,6 +267,25 @@ struct ProcessTool: View {
                             .buttonStyle(WorkbenchIconButtonStyle(tint: task.isRunning ? .red : nil))
                             .disabled((!task.isRunning && !model.restartingTaskIDs.contains(task.id)) || (task.isStopping && !model.restartingTaskIDs.contains(task.id))).help(text("停止此会话", "Stop session"))
                         Text(task.displayName).font(.system(size: 11, weight: .semibold)).lineLimit(1).padding(.leading, 2)
+                        let liveOutput = runLogStore.output(for: task)
+                        if task.isRunning, let portURL = RunningServicePortDetector.primaryURL(in: liveOutput), let port = portURL.port {
+                            Button {
+                                NSWorkspace.shared.open(portURL)
+                            } label: {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "globe")
+                                        .font(.system(size: 9))
+                                    Text("localhost:\(port)")
+                                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                }
+                                .foregroundStyle(.green)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Color.green.opacity(0.14), in: Capsule())
+                            }
+                            .buttonStyle(.plain)
+                            .help(text("在浏览器中打开 \(portURL.absoluteString)", "Open \(portURL.absoluteString) in browser"))
+                        }
                         Spacer(minLength: 0)
                         TimelineView(.periodic(from: .now, by: 1)) { context in
                             Text(task.statusText(model.language) + " · " + "\(Int((task.endedAt ?? context.date).timeIntervalSince(task.startedAt)))s")
@@ -269,12 +297,12 @@ struct ProcessTool: View {
                                 model.errorMessage = text("请先在设置中配置 AI 模型。", "Configure an AI model in Settings first.")
                                 return
                             }
-                            model.aiDiagnosisRequest = AIRunDiagnosisRequest(command: task.command, output: task.output)
+                            model.aiDiagnosisRequest = AIRunDiagnosisRequest(command: task.command, output: liveOutput)
                         } label: { Image(systemName: "sparkles").font(.system(size: 10.5)) }
                             .buttonStyle(WorkbenchIconButtonStyle())
-                            .disabled(task.output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabled(liveOutput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                             .help(text("AI 诊断运行日志报错", "Diagnose Run Log with AI"))
-                        Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(task.output, forType: .string) } label: { Image(systemName: "doc.on.doc").font(.system(size: 10.5)) }
+                        Button { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(liveOutput, forType: .string) } label: { Image(systemName: "doc.on.doc").font(.system(size: 10.5)) }
                             .buttonStyle(WorkbenchIconButtonStyle()).help(text("复制日志", "Copy log"))
                         Button { model.clearTaskOutput(task.id) } label: { Image(systemName: "trash").font(.system(size: 10.5)) }
                             .buttonStyle(WorkbenchIconButtonStyle()).help(text("清空日志", "Clear log"))
@@ -300,6 +328,7 @@ struct ProcessTool: View {
                 Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
 
                 if let task = selected {
+                    let liveOutput = runLogStore.output(for: task)
                     VStack(spacing: 0) {
                         HStack(spacing: 8) {
                             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
@@ -307,12 +336,12 @@ struct ProcessTool: View {
                             if !search.isEmpty { Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain) }
                             Toggle(text("跟随输出", "Follow output"), isOn: $followsOutput).toggleStyle(.checkbox)
                         }.font(.system(size: 10)).padding(.horizontal, 10).padding(.vertical, 5)
-                        if task.logWasTruncated {
+                        if runLogStore.isTruncated(for: task) {
                             Text(text("仅保留最近 12,000 个字符，更早日志已丢弃以控制内存。", "Showing the latest 12,000 characters; older output was discarded to limit memory."))
                                 .font(.system(size: 10)).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4)
                         }
-                        RunLogView(output: search.isEmpty ? task.output : task.output.components(separatedBy: .newlines).filter { $0.localizedCaseInsensitiveContains(search) }.joined(separator: "\n"),
+                        RunLogView(output: search.isEmpty ? liveOutput : liveOutput.components(separatedBy: .newlines).filter { $0.localizedCaseInsensitiveContains(search) }.joined(separator: "\n"),
                                    followsOutput: followsOutput, sessionID: task.id)
                     }
                 } else {

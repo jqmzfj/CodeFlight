@@ -252,94 +252,149 @@ final class CodeFlightMCPServer: ObservableObject {
     // MARK: - Tool Catalog (Tiered Safety Model)
 
     func availableTools() -> [[String: Any]] {
+        let projectProps: [String: Any] = [
+            "project_name": ["type": "string", "description": "Optional open project name (defaults to active project; works across detached windows)"],
+            "project_path": ["type": "string", "description": "Optional open project absolute path"]
+        ]
+        func withProject(_ extra: [String: Any] = [:]) -> [String: Any] {
+            projectProps.merging(extra) { _, new in new }
+        }
+
         var tools: [[String: Any]] = [
             // Tier 1: Workspace & Editor Context (Read-Only)
-            toolDef("list_projects", "List all open projects in CodeFlight and indicate the active project."),
-            toolDef("get_active_context", "Get the active project, open file path, open tabs, current Git branch, and conflict state."),
-            toolDef("search_project_text", "Search text or regex across files in the active project.", properties: [
+            toolDef("list_projects", "List all open projects in CodeFlight across all windows and indicate the active project."),
+            toolDef("get_active_context", "Get the active (or specified) project, open file path, open tabs, current Git branch, and conflict state.", properties: withProject()),
+            toolDef("search_project_text", "Search text or regex across files in the active or specified project.", properties: withProject([
                 "query": ["type": "string", "description": "Text or regex pattern to search"],
                 "fileGlob": ["type": "string", "description": "Optional file mask like *.vue, *.go"],
                 "isRegex": ["type": "boolean", "description": "Treat query as regex"]
-            ], required: ["query"]),
+            ]), required: ["query"]),
 
             // Tier 1: Run Configurations & Live Logs
-            toolDef("list_run_configurations", "List all saved/detected run configurations (e.g. dev, build, Spring Boot) for the active project."),
-            toolDef("list_running_tasks", "List currently running or recently finished tasks/processes and their IDs, status, and exit codes."),
-            toolDef("get_run_logs", "Read live log output from a running or recent process in CodeFlight.", properties: [
+            toolDef("list_run_configurations", "List all saved/detected run configurations (e.g. dev, build, Spring Boot) for the active or specified project.", properties: withProject()),
+            toolDef("list_running_tasks", "List currently running or recently finished tasks/processes, exit codes, and detected localhost ports.", properties: withProject()),
+            toolDef("get_run_logs", "Read live log output from a running or recent process in CodeFlight.", properties: withProject([
                 "taskName": ["type": "string", "description": "Optional task name (defaults to selected/latest task)"],
                 "tailLines": ["type": "integer", "description": "Number of trailing lines to return (default 120)"],
                 "filter": ["type": "string", "description": "Optional case-insensitive line filter"]
-            ]),
-            toolDef("start_run_configuration", "Start a named run configuration in CodeFlight.", properties: [
+            ])),
+            toolDef("start_run_configuration", "Start a named run configuration in CodeFlight.", properties: withProject([
                 "name": ["type": "string", "description": "Name of the run configuration (e.g. dev)"]
-            ], required: ["name"]),
-            toolDef("restart_running_task", "Restart the selected or named run configuration.", properties: [
+            ]), required: ["name"]),
+            toolDef("restart_running_task", "Restart the selected or named run configuration.", properties: withProject([
                 "name": ["type": "string", "description": "Optional run configuration name"]
-            ]),
-            toolDef("stop_running_task", "Stop a running process by name (or stop the selected task).", properties: [
+            ])),
+            toolDef("stop_running_task", "Stop a running process by name (or stop the selected task).", properties: withProject([
                 "name": ["type": "string", "description": "Optional task name"]
-            ]),
+            ])),
 
             // Tier 1: Read-Only Git & Diagnostics
-            toolDef("get_git_status", "Get current branch, ahead/behind counts, active merge/rebase state, and changed/conflicted files."),
-            toolDef("get_git_diff", "Get Git diff for a specific file or the whole working tree.", properties: [
+            toolDef("get_git_status", "Get current branch, ahead/behind counts, active merge/rebase state, and changed/conflicted files.", properties: withProject()),
+            toolDef("get_git_diff", "Get Git diff for a specific file or the whole working tree.", properties: withProject([
                 "path": ["type": "string", "description": "Optional relative file path"],
                 "staged": ["type": "boolean", "description": "Read staged diff instead of unstaged diff"]
-            ]),
-            toolDef("get_git_log", "Get recent Git commits for the active project.", properties: [
+            ])),
+            toolDef("get_git_log", "Get recent Git commits for the active or specified project.", properties: withProject([
                 "limit": ["type": "integer", "description": "Number of commits (default 20, max 100)"]
-            ]),
-            toolDef("get_git_branches", "List local and remote Git branches."),
+            ])),
+            toolDef("get_git_branches", "List local and remote Git branches.", properties: withProject()),
             toolDef("get_diagnostic_logs", "Read recent redacted CodeFlight local diagnostic logs.", properties: [
                 "maxLines": ["type": "integer", "description": "Number of lines (default 50)"]
             ]),
-            toolDef("get_latest_ai_findings", "Fetch the latest issues scanned by CodeFlight's built-in AI code review and run-log diagnosis (file:line, severity, details) so you can fix them."),
+            toolDef("get_latest_ai_findings", "Fetch the latest unresolved issues scanned by CodeFlight's built-in AI code review and run-log diagnosis (file:line, severity, details) so you can fix them.", properties: withProject([
+                "include_resolved": ["type": "boolean", "description": "Include issues the user marked resolved/ignored (default false)"]
+            ])),
 
             // Tier 1: Safe UI Navigation + User-Confirmed Push Dialog
-            toolDef("open_file", "Open a file in CodeFlight and optionally jump to a specific line and column.", properties: [
+            toolDef("open_file", "Open a file in CodeFlight and optionally jump to a specific line and column.", properties: withProject([
                 "path": ["type": "string", "description": "Absolute or project-relative file path"],
                 "line": ["type": "integer", "description": "1-based line number"],
                 "column": ["type": "integer", "description": "Optional 1-based column number"]
-            ], required: ["path"]),
-            toolDef("open_diff", "Open the diff or 3-way conflict view for a changed file in CodeFlight.", properties: [
+            ]), required: ["path"]),
+            toolDef("open_diff", "Open the diff or 3-way conflict view for a changed file in CodeFlight.", properties: withProject([
                 "path": ["type": "string", "description": "Relative path of the changed file"]
-            ], required: ["path"]),
-            toolDef("open_push_dialog", "Bring CodeFlight to front and open the Push confirmation dialog so the human user can review outgoing commits and confirm push (NEVER pushes silently).")
+            ]), required: ["path"]),
+            toolDef("open_push_dialog", "Bring CodeFlight to front and open the Push confirmation dialog so the human user can review outgoing commits and confirm push (NEVER pushes silently).", properties: withProject())
         ]
 
         if allowTerminalRead {
-            tools.append(toolDef("get_terminal_sessions", "List active terminal sessions for the current project."))
+            tools.append(toolDef("get_terminal_sessions", "List active terminal sessions for the active or specified project.", properties: withProject()))
+            tools.append(toolDef("get_terminal_output", "Read recent redacted text output from an interactive terminal session in CodeFlight.", properties: withProject([
+                "sessionTitle": ["type": "string", "description": "Optional terminal session title (defaults to active/latest session)"],
+                "tailLines": ["type": "integer", "description": "Number of trailing lines (default 100, max 300)"]
+            ])))
         }
 
         if allowLocalGit {
             // Tier 2: Reversible Local Git Operations ONLY (never push, never reset --hard, never discard)
             tools.append(contentsOf: [
-                toolDef("git_fetch", "Fetch remote updates (read-only metadata sync, does not modify working tree)."),
-                toolDef("git_stage", "Stage one or more relative file paths.", properties: [
+                toolDef("git_fetch", "Fetch remote updates (read-only metadata sync, does not modify working tree).", properties: withProject()),
+                toolDef("git_stage", "Stage one or more relative file paths.", properties: withProject([
                     "paths": ["type": "array", "items": ["type": "string"], "description": "Relative paths to stage"]
-                ], required: ["paths"]),
-                toolDef("git_unstage", "Unstage one or more relative file paths.", properties: [
+                ]), required: ["paths"]),
+                toolDef("git_unstage", "Unstage one or more relative file paths.", properties: withProject([
                     "paths": ["type": "array", "items": ["type": "string"], "description": "Relative paths to unstage"]
-                ], required: ["paths"]),
-                toolDef("git_commit", "Create a local Git commit with the given message (uses currently staged files, or stages provided paths first).", properties: [
+                ]), required: ["paths"]),
+                toolDef("git_commit", "Create a local Git commit with the given message (uses currently staged files, or stages provided paths first).", properties: withProject([
                     "message": ["type": "string", "description": "Commit message"],
                     "paths": ["type": "array", "items": ["type": "string"], "description": "Optional relative paths to commit"]
-                ], required: ["message"]),
-                toolDef("git_checkout", "Switch to an existing local Git branch.", properties: [
+                ]), required: ["message"]),
+                toolDef("git_checkout", "Switch to an existing local Git branch.", properties: withProject([
                     "branch": ["type": "string", "description": "Local branch name"]
-                ], required: ["branch"]),
-                toolDef("git_create_branch", "Create and optionally checkout a new local Git branch.", properties: [
+                ]), required: ["branch"]),
+                toolDef("git_create_branch", "Create and optionally checkout a new local Git branch.", properties: withProject([
                     "name": ["type": "string", "description": "New branch name"],
                     "checkout": ["type": "boolean", "description": "Checkout immediately (default true)"]
-                ], required: ["name"]),
-                toolDef("git_stash", "Stash local uncommitted changes safely.", properties: [
+                ]), required: ["name"]),
+                toolDef("git_stash", "Stash local uncommitted changes safely.", properties: withProject([
                     "message": ["type": "string", "description": "Optional stash description"]
-                ]),
-                toolDef("git_pull", "Pull updates from upstream using Merge + Smart Stash. If conflicts occur, opens CodeFlight's Conflicts dialog.")
+                ])),
+                toolDef("git_pull", "Pull updates from upstream using Merge + Smart Stash. If conflicts occur, opens CodeFlight's Conflicts dialog.", properties: withProject())
             ])
         }
 
         return tools
+    }
+
+    /// Resolves `(WorkbenchModel, Project)` across primary and all detached windows.
+    /// Supports optional `project_path` or `project_name` arguments; defaults to the active project.
+    private func resolveTarget(arguments: [String: Any], fallback: WorkbenchModel) -> (model: WorkbenchModel, project: Project)? {
+        let requestedPath = (arguments["project_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let requestedName = (arguments["project_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+
+        var candidates: [(project: Project, isActiveWindow: Bool, model: WorkbenchModel)] = ProjectWindowManager.shared.allOpenProjects
+        if candidates.isEmpty {
+            candidates = fallback.projects.map { ($0, $0.id == fallback.selectedProjectID, fallback) }
+        }
+
+        if !requestedPath.isEmpty {
+            let norm = URL(fileURLWithPath: requestedPath).standardizedFileURL.path
+            if let hit = candidates.first(where: { URL(fileURLWithPath: $0.project.path).standardizedFileURL.path == norm }) {
+                return (hit.model, hit.project)
+            }
+            return nil
+        }
+
+        if !requestedName.isEmpty {
+            if let exact = candidates.first(where: { $0.project.name.localizedCaseInsensitiveCompare(requestedName) == .orderedSame }) {
+                return (exact.model, exact.project)
+            }
+            if let partial = candidates.first(where: { $0.project.name.localizedCaseInsensitiveContains(requestedName) }) {
+                return (partial.model, partial.project)
+            }
+            return nil
+        }
+
+        if let active = candidates.first(where: { $0.isActiveWindow }) {
+            return (active.model, active.project)
+        }
+        if let project = fallback.selectedProject {
+            return (fallback, project)
+        }
+        if let first = candidates.first {
+            return (first.model, first.project)
+        }
+        return nil
     }
 
     // MARK: - Tool Execution
@@ -379,172 +434,220 @@ final class CodeFlightMCPServer: ObservableObject {
             return (prettyJSON(["projects": list]), false)
 
         case "get_active_context":
-            guard let project = model.selectedProject else { return ("No active project selected.", true) }
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
+            let m = target.model
+            let project = target.project
             let ctx: [String: Any] = [
                 "projectName": project.name,
                 "projectPath": project.path,
-                "selectedFile": model.selectedFile,
-                "openFiles": model.openFiles,
-                "gitBranch": model.gitBranch,
-                "isGitRepository": model.isGitRepository,
-                "gitOperationState": model.gitOperationState?.rawValue ?? "none",
-                "conflictedCount": model.gitChanges.filter(\.isConflicted).count,
-                "changedCount": model.gitChanges.count
+                "selectedFile": m.selectedFile,
+                "openFiles": m.openFiles,
+                "gitBranch": m.gitBranch,
+                "isGitRepository": m.isGitRepository,
+                "gitOperationState": m.gitOperationState?.rawValue ?? "none",
+                "conflictedCount": m.gitChanges.filter(\.isConflicted).count,
+                "changedCount": m.gitChanges.count
             ]
             return (prettyJSON(ctx), false)
 
         case "search_project_text":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
             guard let query = arguments["query"] as? String, !query.isEmpty else { return ("Missing 'query'.", true) }
             let glob = (arguments["fileGlob"] as? String) ?? ""
             let isRegex = (arguments["isRegex"] as? Bool) ?? false
-            let matches = await ProjectTextSearchService.search(query: query, in: project.path, isRegex: isRegex, fileGlob: glob, limit: 80)
+            let matches = await ProjectTextSearchService.search(query: query, in: target.project.path, isRegex: isRegex, fileGlob: glob, limit: 80)
             let rows = matches.map { ["file": $0.relativePath, "line": $0.line, "column": $0.column, "snippet": $0.snippet] as [String: Any] }
-            return (prettyJSON(["count": rows.count, "matches": rows]), false)
+            return (prettyJSON(["project": target.project.name, "count": rows.count, "matches": rows]), false)
 
         case "list_run_configurations":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
-            let configs = project.runConfigurations.map {
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
+            let configs = target.project.runConfigurations.map {
                 ["name": $0.name, "command": $0.command, "workingDirectory": $0.workingDirectory] as [String: Any]
             }
-            return (prettyJSON(["configurations": configs]), false)
+            return (prettyJSON(["project": target.project.name, "configurations": configs]), false)
 
         case "list_running_tasks":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
-            let tasks = model.runningTasks[project.id, default: []].map { t in
-                [
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
+            let tasks = target.model.runningTasks[target.project.id, default: []].map { t in
+                let liveOutput = target.model.runLogStore.output(for: t)
+                let ports = RunningServicePortDetector.detectPorts(in: liveOutput)
+                let primaryURL = RunningServicePortDetector.primaryURL(in: liveOutput)?.absoluteString ?? ""
+                return [
                     "name": t.displayName,
                     "command": t.command,
                     "isRunning": t.isRunning,
-                    "exitCode": t.exitCode as Any
+                    "exitCode": t.exitCode as Any,
+                    "detectedPorts": ports,
+                    "primaryURL": primaryURL
                 ] as [String: Any]
             }
-            return (prettyJSON(["tasks": tasks]), false)
+            return (prettyJSON(["project": target.project.name, "tasks": tasks]), false)
 
         case "get_run_logs":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
-            let tasks = model.runningTasks[project.id, default: []]
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
+            let tasks = target.model.runningTasks[target.project.id, default: []]
             let targetName = (arguments["taskName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let task: RunningTask?
             if !targetName.isEmpty {
                 task = tasks.last(where: { $0.displayName.localizedCaseInsensitiveContains(targetName) || $0.command.localizedCaseInsensitiveContains(targetName) })
             } else {
-                task = model.selectedRunTask ?? tasks.last
+                task = target.model.selectedTaskIDs[target.project.id].flatMap { id in tasks.first(where: { $0.id == id }) } ?? tasks.last
             }
             guard let task else { return ("No matching running/recent task found.", true) }
             let tailLines = min(max(1, (arguments["tailLines"] as? Int) ?? 120), 500)
             let filter = (arguments["filter"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            var lines = task.output.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+            let liveOutput = target.model.runLogStore.output(for: task)
+            var lines = liveOutput.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             if !filter.isEmpty {
                 lines = lines.filter { $0.localizedCaseInsensitiveContains(filter) }
             }
             let tail = Array(lines.suffix(tailLines)).joined(separator: "\n")
+            let ports = RunningServicePortDetector.detectPorts(in: liveOutput)
             return (prettyJSON([
+                "project": target.project.name,
                 "task": task.displayName,
                 "isRunning": task.isRunning,
                 "exitCode": task.exitCode as Any,
+                "detectedPorts": ports,
                 "logs": GitDiagnosticRedactor.redact(tail)
             ]), false)
 
         case "start_run_configuration":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
             guard let name = arguments["name"] as? String, !name.isEmpty else { return ("Missing 'name'.", true) }
-            guard let config = project.runConfigurations.first(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
-                return ("Run configuration '\(name)' not found.", true)
+            guard let config = target.project.runConfigurations.first(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
+                return ("Run configuration '\(name)' not found in project '\(target.project.name)'.", true)
             }
-            model.selectedRunConfigurationID = config.id
-            model.runSelectedConfiguration()
-            return ("Started run configuration '\(config.name)'.", false)
+            target.model.runCommand(command: config.command, workingDirectory: config.workingDirectory, environment: config.environment, projectID: target.project.id, configurationID: config.id, name: config.name)
+            return ("Started run configuration '\(config.name)' in project '\(target.project.name)'.", false)
 
         case "restart_running_task":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
             if let name = arguments["name"] as? String, !name.isEmpty,
-               let config = project.runConfigurations.first(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
-                model.selectedRunConfigurationID = config.id
+               let config = target.project.runConfigurations.first(where: { $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) {
+                if let existing = target.model.runningTasks[target.project.id, default: []].last(where: { $0.configurationID == config.id }) {
+                    target.model.rerunTask(existing.id, projectID: target.project.id)
+                } else {
+                    target.model.runCommand(command: config.command, workingDirectory: config.workingDirectory, environment: config.environment, projectID: target.project.id, configurationID: config.id, name: config.name)
+                }
+                return ("Triggered restart for '\(config.name)' in project '\(target.project.name)'.", false)
             }
-            model.runSelectedConfiguration()
-            return ("Triggered restart for selected run configuration.", false)
+            if let existing = target.model.runningTasks[target.project.id, default: []].last {
+                target.model.rerunTask(existing.id, projectID: target.project.id)
+                return ("Triggered restart for '\(existing.displayName)' in project '\(target.project.name)'.", false)
+            }
+            target.model.runCommand(projectID: target.project.id)
+            return ("Triggered restart in project '\(target.project.name)'.", false)
 
         case "stop_running_task":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
-            let tasks = model.runningTasks[project.id, default: []].filter(\.isRunning)
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
+            let tasks = target.model.runningTasks[target.project.id, default: []].filter(\.isRunning)
             if let name = arguments["name"] as? String, !name.isEmpty,
                let task = tasks.first(where: { $0.displayName.localizedCaseInsensitiveContains(name) }) {
-                model.stopTask(task.id, projectID: project.id)
-                return ("Stopping task '\(task.displayName)'.", false)
-            } else if let task = model.selectedRunTask, task.isRunning {
-                model.stopTask(task.id, projectID: project.id)
-                return ("Stopping task '\(task.displayName)'.", false)
+                target.model.stopTask(task.id, projectID: target.project.id)
+                return ("Stopping task '\(task.displayName)' in project '\(target.project.name)'.", false)
+            } else if let task = tasks.last {
+                target.model.stopTask(task.id, projectID: target.project.id)
+                return ("Stopping task '\(task.displayName)' in project '\(target.project.name)'.", false)
             }
-            return ("No running task to stop.", false)
+            return ("No running task to stop in project '\(target.project.name)'.", false)
 
         case "get_git_status":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
-            await model.refreshGitStatus(project)
-            let changes = model.gitChanges.map { ["path": $0.path, "state": $0.state, "staged": $0.isStaged, "conflicted": $0.isConflicted] as [String: Any] }
-            return (prettyJSON([
-                "branch": model.gitBranch,
-                "ahead": model.gitTracking?.ahead ?? 0,
-                "behind": model.gitTracking?.behind ?? 0,
-                "operationState": model.gitOperationState?.rawValue ?? "none",
-                "changes": changes
-            ]), false)
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
+            let m = target.model
+            let project = target.project
+            if m.selectedProjectID == project.id {
+                await m.refreshGitStatus(project)
+                let changes = m.gitChanges.map { ["path": $0.path, "state": $0.state, "staged": $0.isStaged, "conflicted": $0.isConflicted] as [String: Any] }
+                return (prettyJSON([
+                    "project": project.name,
+                    "branch": m.gitBranch,
+                    "ahead": m.gitTracking?.ahead ?? 0,
+                    "behind": m.gitTracking?.behind ?? 0,
+                    "operationState": m.gitOperationState?.rawValue ?? "none",
+                    "changes": changes
+                ]), false)
+            } else {
+                let status = await GitService.status(at: project.path)
+                let opState = await GitService.operationState(at: project.path)
+                let changes = status.changes.map { ["path": $0.path, "state": $0.state, "staged": $0.isStaged, "conflicted": $0.isConflicted] as [String: Any] }
+                return (prettyJSON([
+                    "project": project.name,
+                    "branch": status.branch,
+                    "ahead": status.tracking.ahead ?? 0,
+                    "behind": status.tracking.behind ?? 0,
+                    "operationState": opState?.rawValue ?? "none",
+                    "changes": changes
+                ]), false)
+            }
 
         case "get_git_diff":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
             let staged = (arguments["staged"] as? Bool) ?? false
             if let path = arguments["path"] as? String, !path.isEmpty {
-                let diff = await GitService.diff(path, at: project.path, staged: staged)
+                let diff = await GitService.diff(path, at: target.project.path, staged: staged)
                 return (GitDiagnosticRedactor.redact(String(diff.prefix(24_000))), false)
             } else {
                 let cmd = staged ? "git --no-pager diff --cached" : "git --no-pager diff"
-                let res = await CommandRunner.run(command: cmd, cwd: project.path, outputLimit: 256 * 1024)
+                let res = await CommandRunner.run(command: cmd, cwd: target.project.path, outputLimit: 256 * 1024)
                 return (GitDiagnosticRedactor.redact(String(res.output.prefix(24_000))), false)
             }
 
         case "get_git_log":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
             let limit = min(max(1, (arguments["limit"] as? Int) ?? 20), 100)
-            let commits = await GitService.commits(at: project.path, limit: limit)
+            let commits = await GitService.commits(at: target.project.path, limit: limit)
             let rows = commits.map { ["hash": String($0.hash.prefix(8)), "subject": $0.subject, "author": $0.author, "date": $0.date] as [String: Any] }
-            return (prettyJSON(["commits": rows]), false)
+            return (prettyJSON(["project": target.project.name, "commits": rows]), false)
 
         case "get_git_branches":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
-            await model.refreshGitStatus(project)
-            return (prettyJSON(["current": model.gitBranch, "local": model.gitBranches, "remote": model.gitRemoteBranches]), false)
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
+            let status = await GitService.status(at: target.project.path)
+            let local = await GitService.branches(at: target.project.path)
+            let remote = await GitService.remoteBranches(at: target.project.path)
+            return (prettyJSON(["project": target.project.name, "current": status.branch, "local": local, "remote": remote]), false)
 
         case "get_diagnostic_logs":
             let maxLines = min(max(1, (arguments["maxLines"] as? Int) ?? 50), 200)
             return (DiagnosticLogger.shared.diagnosticReport(maxLines: maxLines), false)
 
         case "get_latest_ai_findings":
-            let issues = model.latestAIReviewIssues.map { issue in
+            let target = resolveTarget(arguments: arguments, fallback: model)
+            let m = target?.model ?? model
+            let includeResolved = (arguments["include_resolved"] as? Bool) ?? false
+            let visibleIssues = includeResolved
+                ? m.latestAIReviewIssues
+                : m.latestAIReviewIssues.filter { !m.resolvedAIReviewIssueIDs.contains($0.id) }
+            let issues = visibleIssues.map { issue in
                 [
+                    "id": issue.id.uuidString,
                     "severity": issue.severity.rawValue,
                     "file": issue.file,
                     "line": issue.line as Any,
                     "title": issue.title,
-                    "detail": issue.detail
+                    "detail": issue.detail,
+                    "resolved": m.resolvedAIReviewIssueIDs.contains(issue.id)
                 ] as [String: Any]
             }
             let payload: [String: Any] = [
-                "projectPath": model.selectedProject?.path ?? "",
+                "projectPath": target?.project.path ?? m.selectedProject?.path ?? "",
                 "reviewIssueCount": issues.count,
+                "resolvedCount": m.resolvedAIReviewIssueIDs.count,
                 "reviewIssues": issues,
-                "latestRunDiagnosis": model.latestAIDiagnosis ?? ""
+                "latestRunDiagnosis": m.latestAIDiagnosis ?? ""
             ]
             return (prettyJSON(payload), false)
 
         case "open_file":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
             guard let rawPath = arguments["path"] as? String, !rawPath.isEmpty else { return ("Missing 'path'.", true) }
             let candidateURL = rawPath.hasPrefix("/")
                 ? URL(fileURLWithPath: rawPath)
-                : URL(fileURLWithPath: project.path).appendingPathComponent(rawPath)
+                : URL(fileURLWithPath: target.project.path).appendingPathComponent(rawPath)
             let resolvedPath = candidateURL.standardizedFileURL.resolvingSymlinksInPath().path
-            let allowedRoots = model.projects.map { URL(fileURLWithPath: $0.path).standardizedFileURL.resolvingSymlinksInPath().path }
-            let isWithinWorkspace = allowedRoots.contains { root in
+            let allRoots = (ProjectWindowManager.shared.allOpenProjects.map(\.project) + target.model.projects)
+                .map { URL(fileURLWithPath: $0.path).standardizedFileURL.resolvingSymlinksInPath().path }
+            let isWithinWorkspace = allRoots.contains { root in
                 resolvedPath == root || resolvedPath.hasPrefix(root.hasSuffix("/") ? root : root + "/")
             }
             guard isWithinWorkspace else {
@@ -553,39 +656,79 @@ final class CodeFlightMCPServer: ObservableObject {
             guard FileManager.default.fileExists(atPath: resolvedPath) else { return ("File does not exist: \(resolvedPath)", true) }
             let line = max(1, (arguments["line"] as? Int) ?? 1)
             let column = arguments["column"] as? Int
-            model.openFileAtLine(resolvedPath, line: line, column: column)
+            if target.model.selectedProjectID != target.project.id {
+                target.model.selectProject(target.project)
+            }
+            target.model.openFileAtLine(resolvedPath, line: line, column: column)
             NSApp?.activate(ignoringOtherApps: true)
             return ("Opened \(rawPath) at line \(line).", false)
 
         case "open_diff":
-            guard let project = model.selectedProject else { return ("No active project.", true) }
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
             guard let rawPath = arguments["path"] as? String, !rawPath.isEmpty else { return ("Missing 'path'.", true) }
-            await model.refreshGitStatus(project)
-            guard let change = model.gitChanges.first(where: { $0.path == rawPath }) else {
+            if target.model.selectedProjectID != target.project.id {
+                target.model.selectProject(target.project)
+            }
+            await target.model.refreshGitStatus(target.project)
+            guard let change = target.model.gitChanges.first(where: { $0.path == rawPath }) else {
                 return ("No uncommitted change found for '\(rawPath)'.", true)
             }
-            model.openDiff(change)
+            target.model.openDiff(change)
             NSApp?.activate(ignoringOtherApps: true)
             return ("Opened diff for \(rawPath).", false)
 
         case "open_push_dialog":
-            guard model.selectedProject != nil, model.isGitRepository else { return ("Active project is not a Git repository.", true) }
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
+            if target.model.selectedProjectID != target.project.id {
+                target.model.selectProject(target.project)
+            }
+            guard target.model.isGitRepository else { return ("Project '\(target.project.name)' is not a Git repository.", true) }
             NSApp?.activate(ignoringOtherApps: true)
-            model.gitSyncKind = .push
+            target.model.gitSyncKind = .push
             return ("Opened CodeFlight Push confirmation dialog for user review and confirmation.", false)
 
         case "get_terminal_sessions":
             guard allowTerminalRead else { return ("Terminal read is disabled in CodeFlight Settings -> External AI Tools.", true) }
-            guard let project = model.selectedProject else { return ("No active project.", true) }
-            let sessions = model.terminals.sessions[project.id, default: []].map { ["title": $0.title, "ended": $0.ended] as [String: Any] }
-            return (prettyJSON(["sessions": sessions]), false)
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
+            let sessions = target.model.terminals.sessions[target.project.id, default: []].map {
+                ["title": $0.title, "ended": $0.ended, "hasRunningCommands": $0.hasRunningCommands] as [String: Any]
+            }
+            return (prettyJSON(["project": target.project.name, "sessions": sessions]), false)
+
+        case "get_terminal_output":
+            guard allowTerminalRead else { return ("Terminal read is disabled in CodeFlight Settings -> External AI Tools.", true) }
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else { return ("No matching open project found.", true) }
+            let sessions = target.model.terminals.sessions[target.project.id, default: []]
+            guard !sessions.isEmpty else { return ("No open terminal session in project '\(target.project.name)'.", true) }
+            let titleFilter = (arguments["sessionTitle"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let session: WorkbenchTerminalSession?
+            if !titleFilter.isEmpty {
+                session = sessions.first(where: { $0.title.localizedCaseInsensitiveContains(titleFilter) })
+            } else if let selectedID = target.model.terminals.selection[target.project.id] {
+                session = sessions.first(where: { $0.id == selectedID }) ?? sessions.last
+            } else {
+                session = sessions.last
+            }
+            guard let session else { return ("No terminal session matching '\(titleFilter)'.", true) }
+            let tailLines = min(max(1, (arguments["tailLines"] as? Int) ?? 100), 300)
+            let output = session.view.recentOutput(maxLines: tailLines)
+            return (prettyJSON([
+                "project": target.project.name,
+                "session": session.title,
+                "ended": session.ended,
+                "hasRunningCommands": session.hasRunningCommands,
+                "output": output
+            ]), false)
 
         // Tier 2: Reversible Local Git Operations
         case "git_fetch", "git_stage", "git_unstage", "git_commit", "git_checkout", "git_create_branch", "git_stash", "git_pull":
             guard allowLocalGit else {
                 return ("Local Git operations via MCP are disabled in CodeFlight Settings -> External AI Tools.", true)
             }
-            return await executeLocalGitTool(name: name, arguments: arguments, model: model)
+            guard let target = resolveTarget(arguments: arguments, fallback: model) else {
+                return ("No matching open project found.", true)
+            }
+            return await executeLocalGitTool(name: name, arguments: arguments, model: target.model, project: target.project)
 
         default:
             return ("Unknown tool: \(name)", true)
@@ -599,11 +742,11 @@ final class CodeFlightMCPServer: ObservableObject {
         return !components.contains("..")
     }
 
-    private func executeLocalGitTool(name: String, arguments: [String: Any], model: WorkbenchModel) async -> (text: String, isError: Bool) {
-        guard let project = model.selectedProject, model.isGitRepository else {
-            return ("Active project is not a Git repository.", true)
+    private func executeLocalGitTool(name: String, arguments: [String: Any], model: WorkbenchModel, project: Project) async -> (text: String, isError: Bool) {
+        if model.selectedProjectID == project.id && !model.isGitRepository {
+            return ("Project '\(project.name)' is not a Git repository.", true)
         }
-        guard !model.isGitBusy else {
+        guard !model.gitBusyProjects.contains(project.id) else {
             return ("CodeFlight is currently executing another Git operation. Wait a moment and retry.", true)
         }
         let workingTreeMutators: Set<String> = ["git_checkout", "git_pull", "git_stash"]
@@ -724,18 +867,33 @@ final class CodeFlightMCPServer: ObservableObject {
         alert.informativeText = detail
         alert.addButton(withTitle: Copy.t("允许执行", "Allow", language: language))
         alert.addButton(withTitle: Copy.t("拒绝", "Deny", language: language)).keyEquivalent = "\u{1b}"
-        final class TimeoutFlag: @unchecked Sendable { var fired = false }
-        let timeoutFlag = TimeoutFlag()
-        let timer = Timer(timeInterval: 60, repeats: false) { _ in
-            MainActor.assumeIsolated {
-                timeoutFlag.fired = true
-                NSApp?.abortModal()
+
+        // Prefer non-blocking sheet presentation on the key/visible window so live dev server
+        // logs and other windows stay completely responsive while awaiting user confirmation.
+        if let hostWindow = app.keyWindow ?? app.windows.first(where: { $0.isVisible && !$0.isSheet }) {
+            return await withCheckedContinuation { continuation in
+                var resumed = false
+                let timeoutTask = Task { @MainActor in
+                    try? await Task.sleep(nanoseconds: 60_000_000_000)
+                    guard !resumed else { return }
+                    resumed = true
+                    if let sheet = hostWindow.attachedSheet {
+                        hostWindow.endSheet(sheet, returnCode: .alertSecondButtonReturn)
+                    }
+                    continuation.resume(returning: false)
+                }
+                alert.beginSheetModal(for: hostWindow) { response in
+                    timeoutTask.cancel()
+                    guard !resumed else { return }
+                    resumed = true
+                    continuation.resume(returning: response == .alertFirstButtonReturn)
+                }
             }
         }
-        RunLoop.main.add(timer, forMode: .common)
+
+        // Fallback when no visible window is available
         let response = alert.runModal()
-        timer.invalidate()
-        return !timeoutFlag.fired && response == .alertFirstButtonReturn
+        return response == .alertFirstButtonReturn
     }
 
     // MARK: - Config Snippet Generators for Codex & Claude Code

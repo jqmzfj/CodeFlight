@@ -186,7 +186,7 @@ final class WorkbenchModel: ObservableObject {
             if !restoringQuickCommand, let id = selectedProjectID { quickCommandDrafts[id] = commandText }
         }
     }
-    @Published var commandOutput = "准备运行项目命令。"
+    var commandOutput = "准备运行项目命令。"
     @Published var commitMessage = ""
     @Published var gitLastResult = ""
     private var commitDrafts: [String: String] = [:]
@@ -217,6 +217,10 @@ final class WorkbenchModel: ObservableObject {
     @Published var aiConfig: AIConfiguration = AIConfigurationStore.shared.load()
     @Published var isGeneratingCommitMessage = false
     @Published var latestAIReviewIssues: [AICodeReviewIssue] = []
+    @Published var resolvedAIReviewIssueIDs: Set<UUID> = []
+    let runLogStore = RunLogBufferStore()
+    private var fileWatcher: ProjectFileWatcher?
+    private var fileVisitHistory: [String] = []
     @Published var latestAIDiagnosis: String?
     @Published var aiReviewRequest: AICodeReviewRequest?
     @Published var aiDiagnosisRequest: AIRunDiagnosisRequest?
@@ -310,12 +314,32 @@ final class WorkbenchModel: ObservableObject {
             mcpServer.attach(model: self)
             mcpServer.apply(config: aiConfig)
         }
-        if let project = selectedProject { restoreRunSelection(for: project); Task { await refreshProject(project) } }
+        if let project = selectedProject {
+            restoreRunSelection(for: project)
+            startWatchingProject(project)
+            Task { await refreshProject(project) }
+        }
+    }
+
+    func startWatchingProject(_ project: Project?) {
+        guard !isTerminating else { fileWatcher?.stop(); return }
+        guard let project else { fileWatcher?.stop(); return }
+        if fileWatcher == nil {
+            fileWatcher = ProjectFileWatcher(debounceMilliseconds: 500) { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isTerminating, !self.isLoading, !self.isGitBusy,
+                          let current = self.selectedProject else { return }
+                    await self.refreshProject(current)
+                }
+            }
+        }
+        fileWatcher?.watch(path: project.path)
     }
 
     /// Releases all timers, background tasks, terminals, and running processes owned by
     /// this window model so closing a detached project window leaks zero memory.
     func cleanupOnWindowClose() {
+        fileWatcher?.stop(); fileWatcher = nil
         autoSaveTask?.cancel(); autoSaveTask = nil
         autoSaveNoticeTask?.cancel(); autoSaveNoticeTask = nil
         autoSaveGitRefreshTask?.cancel(); autoSaveGitRefreshTask = nil
@@ -329,6 +353,7 @@ final class WorkbenchModel: ObservableObject {
             }
         }
         runningTasks.removeAll()
+        runLogStore.clearAll()
         projectEditorLocations.removeAll()
     }
 
@@ -420,6 +445,7 @@ final class WorkbenchModel: ObservableObject {
             while tasks.filter({ !$0.isRunning }).count > 20, let oldest = tasks.firstIndex(where: { !$0.isRunning }) { tasks.remove(at: oldest) }
             runningTasks[project.id] = tasks
             selectedTaskIDs[project.id] = taskID
+            runLogStore.update(taskID: taskID, text: initialOutput, isTruncated: false)
             if self.selectedProjectID == project.id { commandOutput = initialOutput }
             projects[index].output = initialOutput
             runRequestID = UUID()
@@ -429,12 +455,17 @@ final class WorkbenchModel: ObservableObject {
                       self?.projects.contains(where: { $0.id == project.id }) == true,
                       self?.runningTasks[project.id]?.contains(where: { $0.id == taskID && $0.isRunning }) == true else { return }
                 let stream = RunOutputStream { [weak self] snapshot in
-                    guard let self, var tasks = self.runningTasks[project.id], let taskIndex = tasks.firstIndex(where: { $0.id == taskID && $0.isRunning }) else { return }
-                    tasks[taskIndex].output = snapshot.text
-                    tasks[taskIndex].logWasTruncated = snapshot.truncated
-                    if self.selectedProjectID == project.id && self.selectedTaskIDs[project.id] == taskID { self.commandOutput = snapshot.text }
-                    if let index = self.projects.firstIndex(where: { $0.id == project.id }) { self.projects[index].output = snapshot.text }
-                    self.runningTasks[project.id] = tasks
+                    // Route high-frequency live log chunks ONLY into RunLogBufferStore + LiveOutputBox
+                    // so streaming dev server logs never trigger cascading WorkbenchModel redraws,
+                    // while keeping `task.output` and `commandOutput` immediately readable.
+                    guard let self,
+                          let task = self.runningTasks[project.id]?.first(where: { $0.id == taskID && $0.isRunning }) else { return }
+                    task.outputBox.text = snapshot.text
+                    task.outputBox.truncated = snapshot.truncated
+                    if self.selectedProjectID == project.id && self.selectedTaskIDs[project.id] == taskID {
+                        self.commandOutput = snapshot.text
+                    }
+                    self.runLogStore.update(taskID: taskID, text: snapshot.text, isTruncated: snapshot.truncated)
                 }
                 self?.runOutputStreams[taskID] = stream
                 let result = await CommandRunner.run(command: command, cwd: cwd, projectID: project.id, taskID: taskID, environment: taskEnvironment, interactiveShell: true) { chunk in
@@ -447,6 +478,7 @@ final class WorkbenchModel: ObservableObject {
                     let prefix = wasStopped ? Copy.t("命令已停止\n", "Command stopped\n", language: self.language) : (result.status == 0 ? "" : Copy.t("命令失败（退出码 \(result.status)）\n", "Command failed (exit code \(result.status))\n", language: self.language))
                     self.runOutputStreams.removeValue(forKey: taskID)
                     let output = String((prefix + snapshot.text).suffix(12_000))
+                    self.runLogStore.update(taskID: taskID, text: output, isTruncated: snapshot.truncated)
                     if self.selectedProjectID == project.id && self.selectedTaskIDs[project.id] == taskID { self.commandOutput = output }
                     if var tasks = self.runningTasks[project.id], let taskIndex = tasks.firstIndex(where: { $0.id == taskID }) {
                         tasks[taskIndex].output = output
@@ -455,7 +487,11 @@ final class WorkbenchModel: ObservableObject {
                         tasks[taskIndex].isStopping = false
                         tasks[taskIndex].endedAt = Date()
                         tasks[taskIndex].exitCode = wasStopped ? -15 : result.status
-                        while tasks.filter({ !$0.isRunning }).count > 20, let oldest = tasks.firstIndex(where: { !$0.isRunning }) { tasks.remove(at: oldest) }
+                        while tasks.filter({ !$0.isRunning }).count > 20, let oldest = tasks.firstIndex(where: { !$0.isRunning }) {
+                            let removedID = tasks[oldest].id
+                            tasks.remove(at: oldest)
+                            self.runLogStore.remove(taskID: removedID)
+                        }
                         self.runningTasks[project.id] = tasks
                     }
                     if let index = self.projects.firstIndex(where: { $0.id == project.id }) {
@@ -1143,6 +1179,7 @@ final class WorkbenchModel: ObservableObject {
         refreshID = UUID()
         selectedProjectID = project.id
         UserDefaults.standard.set(project.path, forKey: "selectedProjectPath")
+        startWatchingProject(project)
         if let index = projects.firstIndex(where: { $0.id == project.id }) {
             projects[index].runConfigurations = loadRunConfigurations(for: project.path)
             projects[index].runConfigurationsLoaded = runConfigFileExists(for: project.path)
@@ -1717,16 +1754,40 @@ final class WorkbenchModel: ObservableObject {
             return
         }
         openFiles.remove(at: idx)
+        fileVisitHistory.removeAll { $0 == path }
         if selectedFile == path {
             autoSaveTask?.cancel()
             externalConflictPath = nil
             editorDraft = ""
             if openFiles.isEmpty {
                 closePreview()
+            } else if let mru = fileVisitHistory.last(where: { openFiles.contains($0) }) {
+                openFilePath(mru)
             } else {
                 let nextIndex = min(idx, openFiles.count - 1)
                 openFilePath(openFiles[nextIndex])
             }
+        }
+    }
+
+    func closeOpenFilesToRight(of path: String) {
+        guard let idx = openFiles.firstIndex(of: path), idx + 1 < openFiles.count else { return }
+        let removed = Set(openFiles[(idx + 1)...])
+        if removed.contains(selectedFile) {
+            guard canLeaveConflict(), canLeaveUnsavedEdits() else { return }
+        }
+        openFiles.removeSubrange((idx + 1)...)
+        fileVisitHistory.removeAll { removed.contains($0) }
+        if removed.contains(selectedFile) {
+            openFilePath(path)
+        }
+    }
+
+    func toggleAIReviewIssueResolved(_ issueID: UUID) {
+        if resolvedAIReviewIssueIDs.contains(issueID) {
+            resolvedAIReviewIssueIDs.remove(issueID)
+        } else {
+            resolvedAIReviewIssueIDs.insert(issueID)
         }
     }
 
@@ -2006,6 +2067,9 @@ final class WorkbenchModel: ObservableObject {
             openFiles.append(path)
             if openFiles.count > 24 { openFiles.removeFirst() }
         }
+        fileVisitHistory.removeAll { $0 == path }
+        fileVisitHistory.append(path)
+        if fileVisitHistory.count > 32 { fileVisitHistory.removeFirst() }
         let keepContent = selectedFile == path && diffContent.isEmpty && historyCommit == nil && conflictDocument == nil
         if !keepContent { PreviewTrace.shared?.begin(file: path) }
         previewWasClosed = false
@@ -2330,10 +2394,23 @@ struct ProjectSnapshot {
 }
 
 struct RunConfiguration: Identifiable, Equatable, Codable { var id = UUID(); var name: String; var command: String; var workingDirectory: String; var environment: [String: String] = [:]; var autoStart = false }
+final class TaskOutputBox: @unchecked Sendable {
+    var text: String
+    var truncated: Bool
+    init(text: String, truncated: Bool = false) {
+        self.text = text
+        self.truncated = truncated
+    }
+}
+
 struct RunningTask: Identifiable, Equatable {
     let id: UUID
     let command: String
-    var output: String
+    let outputBox: TaskOutputBox
+    var output: String {
+        get { outputBox.text }
+        nonmutating set { outputBox.text = newValue }
+    }
     var isRunning: Bool
     var exitCode: Int32?
     var configurationID: UUID? = nil
@@ -2341,12 +2418,63 @@ struct RunningTask: Identifiable, Equatable {
     var workingDirectory = ""
     var environment: [String: String] = [:]
     var logWasCleared = false
-    var logWasTruncated = false
+    var logWasTruncated: Bool {
+        get { outputBox.truncated }
+        nonmutating set { outputBox.truncated = newValue }
+    }
     var isStopping = false
     var startedAt = Date()
     var endedAt: Date? = nil
     var displayName: String { name ?? command }
     var wasStopped: Bool { !isRunning && exitCode == -15 }
+
+    init(
+        id: UUID,
+        command: String,
+        output: String,
+        isRunning: Bool,
+        exitCode: Int32?,
+        configurationID: UUID? = nil,
+        name: String? = nil,
+        workingDirectory: String = "",
+        environment: [String: String] = [:],
+        logWasCleared: Bool = false,
+        logWasTruncated: Bool = false,
+        isStopping: Bool = false,
+        startedAt: Date = Date(),
+        endedAt: Date? = nil
+    ) {
+        self.id = id
+        self.command = command
+        self.outputBox = TaskOutputBox(text: output, truncated: logWasTruncated)
+        self.isRunning = isRunning
+        self.exitCode = exitCode
+        self.configurationID = configurationID
+        self.name = name
+        self.workingDirectory = workingDirectory
+        self.environment = environment
+        self.logWasCleared = logWasCleared
+        self.isStopping = isStopping
+        self.startedAt = startedAt
+        self.endedAt = endedAt
+    }
+
+    static func == (lhs: RunningTask, rhs: RunningTask) -> Bool {
+        lhs.id == rhs.id &&
+        lhs.command == rhs.command &&
+        lhs.outputBox.text == rhs.outputBox.text &&
+        lhs.outputBox.truncated == rhs.outputBox.truncated &&
+        lhs.isRunning == rhs.isRunning &&
+        lhs.exitCode == rhs.exitCode &&
+        lhs.configurationID == rhs.configurationID &&
+        lhs.name == rhs.name &&
+        lhs.workingDirectory == rhs.workingDirectory &&
+        lhs.environment == rhs.environment &&
+        lhs.logWasCleared == rhs.logWasCleared &&
+        lhs.isStopping == rhs.isStopping &&
+        lhs.startedAt == rhs.startedAt &&
+        lhs.endedAt == rhs.endedAt
+    }
 }
 
 enum EnvironmentParser {
@@ -3382,245 +3510,6 @@ struct FileItem: Identifiable, Equatable, Sendable {
     }
 }
 
-enum SplitAxis { case vertical, horizontal }
-
-struct SplitDivider: View {
-    let axis: SplitAxis
-    @Binding var dimension: CGFloat
-    let range: ClosedRange<CGFloat>
-    var inverted = false
-    var reset: (() -> Void)? = nil
-    var commit: (() -> Void)? = nil
-
-    @State private var isHovered = false
-    @State private var isDragging = false
-    @State private var dragStartDimension: CGFloat?
-    @State private var lastEmittedDimension: CGFloat?
-
-    private var activeCursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
-
-    var body: some View {
-        ZStack {
-            Color.clear
-            if isHovered || isDragging {
-                if axis == .vertical {
-                    RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(Color.accentColor.opacity(isDragging ? 0.72 : 0.42))
-                        .frame(width: 2)
-                        .padding(.vertical, 4)
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(Color.accentColor.opacity(isDragging ? 0.92 : 0.72))
-                        .frame(width: 3, height: 28)
-                } else {
-                    RoundedRectangle(cornerRadius: 1, style: .continuous)
-                        .fill(Color.accentColor.opacity(isDragging ? 0.72 : 0.42))
-                        .frame(height: 2)
-                        .padding(.horizontal, 4)
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(Color.accentColor.opacity(isDragging ? 0.92 : 0.72))
-                        .frame(width: 28, height: 3)
-                }
-            }
-        }
-        .contentShape(Rectangle())
-        .help("拖动调整，双击恢复默认 / Drag to resize; double-click to reset")
-        .onHover { hovering in
-            isHovered = hovering
-            if hovering {
-                activeCursor.set()
-            } else if !isDragging {
-                NSCursor.arrow.set()
-            }
-        }
-        .gesture(
-            DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                .onChanged { value in
-                    if dragStartDimension == nil {
-                        dragStartDimension = dimension
-                        lastEmittedDimension = dimension.rounded()
-                        isDragging = true
-                    }
-                    activeCursor.set()
-                    let startDim = dragStartDimension ?? dimension
-                    // Global SwiftUI coordinates: +x is right, +y is down.
-                    // For vertical split: +x grows leading pane (or shrinks trailing when inverted).
-                    // For horizontal split: +y grows top pane (or shrinks bottom when inverted).
-                    let rawDelta = axis == .vertical ? value.translation.width : -value.translation.height
-                    let delta = rawDelta * (inverted ? -1 : 1)
-                    let snapped = SplitSizing.fitted(startDim + delta, to: range).rounded()
-                    if abs(snapped - (lastEmittedDimension ?? startDim)) >= 1.0 {
-                        lastEmittedDimension = snapped
-                        dimension = snapped
-                    }
-                }
-                .onEnded { _ in
-                    dragStartDimension = nil
-                    lastEmittedDimension = nil
-                    isDragging = false
-                    commit?()
-                    if isHovered {
-                        activeCursor.set()
-                    } else {
-                        NSCursor.arrow.set()
-                    }
-                }
-        )
-        .onTapGesture(count: 2) {
-            dragStartDimension = nil
-            lastEmittedDimension = nil
-            isDragging = false
-            reset?()
-            if !isHovered { NSCursor.arrow.set() }
-        }
-        .onDisappear {
-            isHovered = false
-            isDragging = false
-            dragStartDimension = nil
-            lastEmittedDimension = nil
-            NSCursor.arrow.set()
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(axis == .vertical ? "调整左右分栏 / Resize columns" : "调整上下分栏 / Resize rows")
-        .accessibilityValue("\(Int(dimension))")
-        .accessibilityAdjustableAction { direction in
-            let delta: CGFloat = (direction == .increment ? 24 : -24) * (inverted ? -1 : 1)
-            let value = SplitSizing.fitted(dimension + delta, to: range).rounded()
-            dimension = value
-            commit?()
-        }
-    }
-}
-
-final class SplitDividerView: NSView {
-    var axis: SplitAxis = .vertical
-    var dimension: CGFloat = 0
-    var range: ClosedRange<CGFloat> = 0...0
-    var inverted = false
-    var change: ((CGFloat) -> Void)?
-    var reset: (() -> Void)?
-    var commit: (() -> Void)?
-    var onDragChange: ((Bool) -> Void)?
-    private var start: (point: NSPoint, dimension: CGFloat)?
-
-    var isHovering: Bool { false }
-    var isDragging: Bool { start != nil }
-    var hasActiveHoverMonitor: Bool { false }
-    override var acceptsFirstResponder: Bool { true }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    private var activeCursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil {
-            cancelInteractiveState()
-        }
-    }
-
-    func cancelInteractiveState() {
-        let wasActive = start != nil
-        start = nil
-        if wasActive {
-            onDragChange?(false)
-            NSCursor.arrow.set()
-        }
-    }
-
-    override func keyDown(with event: NSEvent) {
-        let step: CGFloat = event.modifierFlags.contains(.shift) ? 24 : 4
-        let direction: CGFloat
-        switch (axis, event.keyCode) {
-        case (.vertical, 123), (.horizontal, 125): direction = -1
-        case (.vertical, 124), (.horizontal, 126): direction = 1
-        default: super.keyDown(with: event); return
-        }
-        adjust(step * direction * (inverted ? -1 : 1))
-    }
-
-    override var intrinsicContentSize: NSSize {
-        axis == .vertical ? NSSize(width: SplitSizing.divider, height: NSView.noIntrinsicMetric) : NSSize(width: NSView.noIntrinsicMetric, height: SplitSizing.divider)
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        window?.makeFirstResponder(self)
-        if event.clickCount == 2 {
-            start = nil
-            onDragChange?(false)
-            reset?()
-            return
-        }
-
-        let startPoint = event.locationInWindow
-        let startDim = dimension
-        start = (startPoint, startDim)
-        onDragChange?(true)
-        activeCursor.set()
-
-        // Use AppKit's native synchronous event-tracking loop (same mechanism as NSSplitView)
-        // when hosted in a window so mouseUp is 100% guaranteed to terminate drag state even
-        // when dragging outside bounds or hitting min/max clamps.
-        guard let window else { return }
-        var lastEmitted = startDim.rounded()
-        window.trackEvents(
-            matching: [.leftMouseDragged, .leftMouseUp],
-            timeout: NSEvent.foreverDuration,
-            mode: .eventTracking
-        ) { [weak self] tracked, stop in
-            guard let self, let tracked else {
-                stop.pointee = true
-                return
-            }
-            switch tracked.type {
-            case .leftMouseDragged:
-                self.activeCursor.set()
-                let delta = (self.axis == .vertical
-                    ? tracked.locationInWindow.x - startPoint.x
-                    : tracked.locationInWindow.y - startPoint.y) * (self.inverted ? -1 : 1)
-                let fitted = SplitSizing.fitted(startDim + delta, to: self.range)
-                let snapped = fitted.rounded()
-                if abs(snapped - lastEmitted) >= 1.0 {
-                    lastEmitted = snapped
-                    self.dimension = snapped
-                    self.change?(snapped)
-                }
-            case .leftMouseUp:
-                stop.pointee = true
-            default:
-                break
-            }
-        }
-        finishDrag()
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let start else { return }
-        activeCursor.set()
-        let delta = (axis == .vertical ? event.locationInWindow.x - start.point.x : event.locationInWindow.y - start.point.y) * (inverted ? -1 : 1)
-        let value = SplitSizing.fitted(start.dimension + delta, to: range).rounded()
-        if abs(value - dimension) >= 1.0 {
-            dimension = value
-            change?(value)
-        }
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        finishDrag()
-    }
-
-    private func finishDrag() {
-        guard start != nil else { return }
-        start = nil
-        commit?()
-        onDragChange?(false)
-    }
-    override func accessibilityPerformIncrement() -> Bool { adjust(24); return true }
-    override func accessibilityPerformDecrement() -> Bool { adjust(-24); return true }
-    private func adjust(_ delta: CGFloat) {
-        let value = SplitSizing.fitted(dimension + delta, to: range)
-        dimension = value; change?(value); commit?()
-    }
-}
-
 struct FileTree: View {
     let items: [FileItem]
     @ObservedObject var model: WorkbenchModel
@@ -3780,213 +3669,4 @@ struct BranchSheet: View {
 struct RenameBranchSheet: View {
     @ObservedObject var model: WorkbenchModel
     var body: some View { GitBranchEditor(model: model, mode: .rename(model.gitBranch)) }
-}
-
-struct WorkbenchCommands: Commands {
-    @ObservedObject var model: WorkbenchModel
-    var body: some Commands {
-        CommandGroup(replacing: .appTermination) {
-            Button(Copy.t("退出 CodeFlight", "Quit CodeFlight", language: model.language)) { model.requestApplicationQuit() }
-                .keyboardShortcut("q", modifiers: .command)
-        }
-        CommandGroup(replacing: .appSettings) {
-            Button(Copy.t("设置…", "Settings…", language: model.language)) { model.showSettings = true }
-                .keyboardShortcut(",", modifiers: .command)
-        }
-        CommandGroup(replacing: .undoRedo) {
-            Button(Copy.t("撤销", "Undo", language: model.language)) {
-                NSApp.sendAction(#selector(EditorTextView.undo(_:)), to: nil, from: nil)
-            }.keyboardShortcut("z", modifiers: .command)
-            Button(Copy.t("重做", "Redo", language: model.language)) {
-                NSApp.sendAction(#selector(EditorTextView.redo(_:)), to: nil, from: nil)
-            }.keyboardShortcut("z", modifiers: [.command, .shift])
-        }
-        CommandGroup(replacing: .newItem) {
-            Button(Copy.t("打开项目…", "Open Project…", language: model.language)) { model.addProject() }.keyboardShortcut("o", modifiers: .command)
-            Menu(Copy.t("最近打开的项目", "Open Recent", language: model.language)) {
-                if model.recentProjects.isEmpty {
-                    Text(Copy.t("暂无最近项目", "No Recent Projects", language: model.language))
-                } else {
-                    ForEach(model.recentProjects.prefix(15)) { item in
-                        Button("\(item.pinned ? "★ " : "")\(item.name)  —  \(item.displayPath)") {
-                            model.openRecentProject(item)
-                        }
-                    }
-                    Divider()
-                    Button(Copy.t("清空未固定记录", "Clear Unpinned Recents", language: model.language)) {
-                        for item in model.recentProjects where !item.pinned {
-                            model.removeRecentProject(path: item.path)
-                        }
-                    }
-                }
-            }
-            Button(Copy.t("克隆仓库…", "Clone Repository…", language: model.language)) { model.showCloneSheet = true }
-            Button(Copy.t("关闭当前文件", "Close File", language: model.language)) { model.closeOpenFile(model.selectedFile) }.keyboardShortcut("w", modifiers: .command).disabled(model.selectedFile.isEmpty)
-            Button(Copy.t("保存文件", "Save File", language: model.language)) { _ = model.flushAutoSave() }.keyboardShortcut("s", modifiers: .command).disabled(!model.hasUnsavedEdits)
-            Button(Copy.t("关闭当前项目", "Close Project", language: model.language)) { if let id = model.selectedProjectID { model.closeProject(id) } }.keyboardShortcut("w", modifiers: [.command, .shift]).disabled(model.selectedProjectID == nil)
-        }
-        CommandMenu(Copy.t("工作台", "Workbench", language: model.language)) {
-            Button(Copy.t("命令面板", "Command Palette", language: model.language)) { model.showCommandPalette = true }.keyboardShortcut("k", modifiers: [.command])
-            Button(Copy.t("项目导航", "Project Navigator", language: model.language)) { model.fileNavigatorFocusRequest = UUID() }
-                .keyboardShortcut("1", modifiers: .command)
-            Button(Copy.t("Git 更改", "Git Changes", language: model.language)) { model.gitNavigatorFocusRequest = UUID() }
-                .keyboardShortcut("0", modifiers: .command)
-            Button(Copy.t("快速打开文件", "Go to File", language: model.language)) { model.fileSearchFocusRequest = UUID() }
-                .keyboardShortcut("p", modifiers: .command)
-            Button(Copy.t("项目内全局搜索…", "Find in Files…", language: model.language)) { model.showProjectTextSearch = true }
-                .keyboardShortcut("f", modifiers: [.command, .shift]).disabled(model.selectedProjectID == nil)
-            Button(Copy.t("聚焦终端", "Focus Terminal", language: model.language)) { model.focusTerminal() }
-                .keyboardShortcut("2", modifiers: .command).disabled(model.selectedProjectID == nil)
-            Button(Copy.t("新建终端会话", "New Terminal Session", language: model.language)) { model.focusTerminal(newSession: true) }
-                .keyboardShortcut("t", modifiers: [.command, .option]).disabled(model.selectedProjectID == nil)
-            Button(Copy.t("运行进程", "Processes", language: model.language)) { model.focusBottomTool(.processes) }
-                .keyboardShortcut("4", modifiers: .command).disabled(model.selectedProjectID == nil)
-            Button(Copy.t("服务与 Docker", "Services & Docker", language: model.language)) { model.focusBottomTool(.services) }
-                .keyboardShortcut("8", modifiers: .command).disabled(model.selectedProjectID == nil)
-            Button(Copy.t("Git 树", "Git Tree", language: model.language)) { model.focusBottomTool(.gitTree) }
-                .keyboardShortcut("9", modifiers: .command).disabled(model.selectedProjectID == nil)
-            Button(Copy.t("显示／隐藏底部工具窗口", "Show/Hide Tool Window", language: model.language)) { model.toggleBottomTool() }
-                .keyboardShortcut("j", modifiers: .command).disabled(model.selectedProjectID == nil)
-            Divider()
-            if !model.projects.isEmpty {
-                Divider()
-                ForEach(Array(model.projects.prefix(9).enumerated()), id: \.element.id) { index, project in
-                    Button(Copy.t("切换到项目 \(index + 1)：\(project.name)", "Switch to Project \(index + 1): \(project.name)", language: model.language)) { model.selectProject(project) }
-                        .keyboardShortcut(KeyEquivalent(Character(String(index + 1))), modifiers: [.command, .option])
-                }
-                Button(Copy.t("下一个项目", "Next Project", language: model.language)) { model.selectAdjacentProject(offset: 1) }.keyboardShortcut("]", modifiers: [.command, .shift])
-                Button(Copy.t("上一个项目", "Previous Project", language: model.language)) { model.selectAdjacentProject(offset: -1) }.keyboardShortcut("[", modifiers: [.command, .shift])
-            }
-            Divider()
-            Button(Copy.t("运行／重新运行", "Run / Rerun", language: model.language)) { model.runSelectedConfiguration() }.keyboardShortcut("r", modifiers: [.command]).disabled(model.selectedProjectID == nil)
-            Button(Copy.t("停止当前项目进程", "Stop project processes", language: model.language)) { model.stopCommand() }.keyboardShortcut(".", modifiers: [.command]).disabled(model.selectedProject?.isRunning != true)
-            Divider()
-            Menu(Copy.t("主题", "Theme", language: model.language)) {
-                Button {
-                    model.theme = .system
-                    model.persistPreferences()
-                } label: {
-                    themeMenuLabel(Copy.t("跟随系统", "System", language: model.language), selected: model.theme == .system)
-                }
-                Button {
-                    model.theme = .light
-                    model.persistPreferences()
-                } label: {
-                    themeMenuLabel(Copy.t("浅色", "Light", language: model.language), selected: model.theme == .light)
-                }
-                Button {
-                    model.theme = .dark
-                    model.persistPreferences()
-                } label: {
-                    themeMenuLabel(Copy.t("深色", "Dark", language: model.language), selected: model.theme == .dark)
-                }
-                Divider()
-                Button(Copy.t("切换浅色／深色", "Toggle Light / Dark", language: model.language)) {
-                    model.theme = model.theme == .dark ? .light : .dark
-                    model.persistPreferences()
-                }.keyboardShortcut("d", modifiers: [.command, .shift])
-            }
-        }
-        CommandMenu("Git") {
-            Button(Copy.t("提交更改", "Commit Changes", language: model.language)) { model.gitNavigatorFocusRequest = UUID() }
-                .disabled(model.selectedProjectID == nil)
-            Button(Copy.t("更新项目 (Pull)", "Update Project (Pull)", language: model.language)) { model.gitAction(.pull) }
-                .keyboardShortcut("t", modifiers: .command)
-                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy)
-            Button(Copy.t("拉取指定分支 (Pull)…", "Pull from Branch…", language: model.language)) { model.gitSyncKind = .pull }
-                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy)
-            Button(Copy.t("推送 (Push)…", "Push…", language: model.language)) { model.gitAction(.push) }
-                .keyboardShortcut("k", modifiers: [.command, .shift])
-                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy)
-            Button(Copy.t("提取远程更新 (Fetch)", "Fetch", language: model.language)) { model.gitAction(.fetch) }
-                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy)
-            Divider()
-            Button(Copy.t("分支与仓库操作…", "Branches & VCS Operations…", language: model.language)) { model.branchPopoverToggleRequest = UUID() }
-                .keyboardShortcut("v", modifiers: .control)
-                .disabled(model.selectedProjectID == nil)
-            Button(Copy.t("回滚当前文件更改…", "Rollback Current File…", language: model.language)) { model.rollbackCurrentFile() }
-                .keyboardShortcut("z", modifiers: [.command, .option])
-                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy || model.selectedFile.isEmpty)
-            Button(Copy.t("撤回最近一次提交…", "Undo Last Commit…", language: model.language)) { model.undoLastCommit() }
-                .disabled(model.selectedProjectID == nil || !model.isGitRepository || model.isGitBusy || model.gitCommits.isEmpty || model.gitOperationState != nil)
-            Divider()
-            Button(Copy.t("打开 Git 日志", "Show Git Log", language: model.language)) { model.focusBottomTool(.gitTree) }
-                .disabled(model.selectedProjectID == nil)
-        }
-        CommandGroup(after: .windowArrangement) {
-            Divider()
-            Button(Copy.t("将当前项目移到独立窗口", "Move Project to New Window", language: model.language)) {
-                if let project = model.selectedProject {
-                    ProjectWindowManager.shared.detach(project: project, from: model)
-                }
-            }
-            .disabled(model.projects.count <= 1 || model.selectedProject == nil)
-            Button(Copy.t("合并所有窗口", "Merge All Windows", language: model.language)) {
-                _ = ProjectWindowManager.shared.mergeAllWindows()
-            }
-        }
-        CommandMenu(Copy.t("编辑器", "Editor", language: model.language)) {
-            Button(Copy.t("切换行注释 (⌘/)", "Toggle Line Comment (⌘/)", language: model.language)) {
-                NSApp.sendAction(#selector(EditorTextView.toggleLineCommentAction(_:)), to: nil, from: nil)
-            }
-            .disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("向下复制当前行 / 选区 (⌘D)", "Duplicate Line or Selection (⌘D)", language: model.language)) {
-                NSApp.sendAction(#selector(EditorTextView.duplicateLineAction(_:)), to: nil, from: nil)
-            }
-            .disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("删除当前行 (⌘⌫)", "Delete Line (⌘⌫)", language: model.language)) {
-                NSApp.sendAction(#selector(EditorTextView.deleteCurrentLinesAction(_:)), to: nil, from: nil)
-            }
-            .disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("在下方另起新行 (⇧↵)", "Open Line Below (⇧↵)", language: model.language)) {
-                NSApp.sendAction(#selector(EditorTextView.openLineBelowAction(_:)), to: nil, from: nil)
-            }
-            .disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("在上方另起新行 (⌥⌘↵)", "Open Line Above (⌥⌘↵)", language: model.language)) {
-                NSApp.sendAction(#selector(EditorTextView.openLineAboveAction(_:)), to: nil, from: nil)
-            }
-            .disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("上移当前行 (⌥⇧↑)", "Move Line Up (⌥⇧↑)", language: model.language)) {
-                NSApp.sendAction(#selector(EditorTextView.moveLinesUpAction(_:)), to: nil, from: nil)
-            }
-            .disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("下移当前行 (⌥⇧↓)", "Move Line Down (⌥⇧↓)", language: model.language)) {
-                NSApp.sendAction(#selector(EditorTextView.moveLinesDownAction(_:)), to: nil, from: nil)
-            }
-            .disabled(!model.shouldUseInlineEditor)
-            Divider()
-            Button(Copy.t("查找并替换…", "Find and Replace…", language: model.language)) { model.openReplaceRequest = UUID() }
-                .keyboardShortcut("f", modifiers: [.command, .option]).disabled(!model.shouldUseInlineEditor)
-            Button(Copy.t("跳转行号…", "Go to Line…", language: model.language)) { model.showGoToLineSheet = true }
-                .keyboardShortcut("l", modifiers: .command).disabled(!model.shouldUseInlineEditor)
-            Divider()
-            Button(Copy.t("放大字号", "Increase Font Size", language: model.language)) { model.adjustEditorFontSize(by: 1) }
-                .keyboardShortcut("+", modifiers: .command).disabled(model.selectedFile.isEmpty)
-            Button(Copy.t("缩小字号", "Decrease Font Size", language: model.language)) { model.adjustEditorFontSize(by: -1) }
-                .keyboardShortcut("-", modifiers: .command).disabled(model.selectedFile.isEmpty)
-            Button(Copy.t("恢复默认字号", "Reset Font Size", language: model.language)) { model.resetEditorFontSize() }
-                .keyboardShortcut("0", modifiers: [.command, .option]).disabled(model.selectedFile.isEmpty)
-            Text(Copy.t("当前字号：\(Int(model.editorFontSize)) pt", "Current size: \(Int(model.editorFontSize)) pt", language: model.language))
-        }
-        CommandGroup(replacing: .help) {
-            Button(Copy.t("打开诊断日志目录…", "Open Diagnostic Logs Folder…", language: model.language)) {
-                DiagnosticLogger.shared.openLogsFolder()
-            }
-            Button(Copy.t("复制诊断信息", "Copy Diagnostic Report", language: model.language)) {
-                DiagnosticLogger.shared.copyDiagnosticReportToPasteboard()
-                model.gitFeedbackBanner = GitFeedbackBanner(
-                    message: Copy.t("已复制诊断信息到剪贴板", "Diagnostic report copied to clipboard", language: model.language),
-                    hasIncoming: false
-                )
-            }
-        }
-    }
-
-    private func themeMenuLabel(_ title: String, selected: Bool) -> some View {
-        HStack {
-            Text(title)
-            Spacer(minLength: 24)
-            if selected { Image(systemName: "checkmark") }
-        }
-    }
 }

@@ -40,12 +40,15 @@ enum ProjectTextSearchService {
     ]
     private static let maxFileBytes = 1024 * 1024
 
+    static let defaultExcludeGlob = "dist,build,.build,node_modules,*.lock,package-lock.json"
+
     static func search(
         query: String,
         in projectPath: String,
         caseSensitive: Bool = false,
         isRegex: Bool = false,
         fileGlob: String = "",
+        excludeGlob: String = defaultExcludeGlob,
         limit: Int = 300
     ) async -> [ProjectSearchMatch] {
         let trimmed = query.trimmingCharacters(in: .newlines)
@@ -58,6 +61,7 @@ enum ProjectTextSearchService {
                 caseSensitive: caseSensitive,
                 isRegex: isRegex,
                 fileGlob: fileGlob,
+                excludeGlob: excludeGlob,
                 limit: limit
             )
             if let gitResults { return gitResults }
@@ -68,6 +72,7 @@ enum ProjectTextSearchService {
             caseSensitive: caseSensitive,
             isRegex: isRegex,
             fileGlob: fileGlob,
+            excludeGlob: excludeGlob,
             limit: limit
         )
     }
@@ -78,6 +83,7 @@ enum ProjectTextSearchService {
         caseSensitive: Bool,
         isRegex: Bool,
         fileGlob: String,
+        excludeGlob: String,
         limit: Int
     ) async -> [ProjectSearchMatch]? {
         var args = ["git", "grep", "-n", "-I", "--column", "--no-color", "--max-count=50"]
@@ -86,10 +92,21 @@ enum ProjectTextSearchService {
         args.append("-e")
         args.append(Shell.quote(query))
         let globs = parseGlobs(fileGlob)
-        if !globs.isEmpty {
+        let excludes = parseGlobs(excludeGlob)
+        if !globs.isEmpty || !excludes.isEmpty {
             args.append("--")
             for glob in globs {
                 args.append(Shell.quote(":(glob)\(glob)"))
+            }
+            for pattern in excludes {
+                let spec = pattern.contains("/") || pattern.contains("*") ? pattern : "**/*\(pattern)*/**"
+                let exactSpec = pattern.contains("*") ? pattern : "\(pattern)"
+                args.append(Shell.quote(":(exclude,glob)\(exactSpec)"))
+                if !pattern.contains("*") && !pattern.contains("/") {
+                    args.append(Shell.quote(":(exclude,glob)**/\(pattern)/**"))
+                } else if spec != exactSpec && !pattern.contains("/") {
+                    args.append(Shell.quote(":(exclude,glob)**/\(pattern)"))
+                }
             }
         }
         let command = args.joined(separator: " ")
@@ -135,9 +152,11 @@ enum ProjectTextSearchService {
         caseSensitive: Bool,
         isRegex: Bool,
         fileGlob: String,
+        excludeGlob: String,
         limit: Int
     ) async -> [ProjectSearchMatch] {
         let globs = parseGlobs(fileGlob)
+        let excludes = parseGlobs(excludeGlob)
         return await Task.detached(priority: .userInitiated) {
             let regex: NSRegularExpression?
             if isRegex {
@@ -171,6 +190,7 @@ enum ProjectTextSearchService {
                     ? String(url.path.dropFirst(projectPath.count + 1))
                     : url.lastPathComponent
                 if !globs.isEmpty && !matchesAnyGlob(relPath, globs: globs) { continue }
+                if !excludes.isEmpty && matchesAnyExclude(relPath, excludes: excludes) { continue }
                 guard let data = try? Data(contentsOf: url),
                       !data.prefix(4096).contains(0),
                       let text = String(data: data, encoding: .utf8) else { continue }
@@ -222,6 +242,20 @@ enum ProjectTextSearchService {
             fnmatch(pattern, filename, 0) == 0 || fnmatch(pattern, path, 0) == 0
         }
     }
+
+    static func matchesAnyExclude(_ path: String, excludes: [String]) -> Bool {
+        let filename = URL(fileURLWithPath: path).lastPathComponent
+        let segments = path.split(separator: "/").map(String.init)
+        return excludes.contains { pattern in
+            if fnmatch(pattern, filename, 0) == 0 || fnmatch(pattern, path, 0) == 0 {
+                return true
+            }
+            if !pattern.contains("*") && !pattern.contains("/") {
+                return segments.contains(pattern)
+            }
+            return false
+        }
+    }
 }
 
 /// IDEA-style "Find in Files" (`⌘⇧F`) modal: fast project-wide text search
@@ -232,6 +266,7 @@ struct ProjectTextSearchSheet: View {
 
     @State private var query = ""
     @State private var fileGlob = ""
+    @AppStorage("search.excludeGlob") private var excludeGlob = ProjectTextSearchService.defaultExcludeGlob
     @State private var caseSensitive = false
     @State private var isRegex = false
     @State private var matches: [ProjectSearchMatch] = []
@@ -289,15 +324,30 @@ struct ProjectTextSearchSheet: View {
                         Image(systemName: "line.3.horizontal.decrease.circle")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
-                        TextField(text("文件过滤 (如 *.vue, *.go)", "File mask (e.g. *.vue, *.go)"), text: $fileGlob)
+                        TextField(text("包含 (如 *.vue)", "Include (*.vue)"), text: $fileGlob)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .frame(width: 155)
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(width: 110)
                     }
                     .padding(.horizontal, 7)
                     .padding(.vertical, 4)
                     .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
+
+                    HStack(spacing: 4) {
+                        Image(systemName: "nosign")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                        TextField(text("排除 (如 dist,*.lock)", "Exclude (dist,*.lock)"), text: $excludeGlob)
+                            .textFieldStyle(.plain)
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(width: 130)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 4)
+                    .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(WorkbenchChrome.paneBorder, lineWidth: 0.5))
+                    .help(text("排除目录或文件后缀，逗号分隔", "Exclude directories or file globs, comma-separated"))
                 }
             }
             .padding(.horizontal, 14)
@@ -429,7 +479,7 @@ struct ProjectTextSearchSheet: View {
             }
             DispatchQueue.main.async { queryFocused = true }
         }
-        .task(id: "\(query)|\(caseSensitive)|\(isRegex)|\(fileGlob)") {
+        .task(id: "\(query)|\(caseSensitive)|\(isRegex)|\(fileGlob)|\(excludeGlob)") {
             let currentQuery = query.trimmingCharacters(in: .newlines)
             guard !currentQuery.isEmpty, let project = model.selectedProject else {
                 matches = []; selectedID = nil; searching = false
@@ -442,7 +492,8 @@ struct ProjectTextSearchSheet: View {
                 in: project.path,
                 caseSensitive: caseSensitive,
                 isRegex: isRegex,
-                fileGlob: fileGlob
+                fileGlob: fileGlob,
+                excludeGlob: excludeGlob
             )
             guard !Task.isCancelled else { return }
             matches = results

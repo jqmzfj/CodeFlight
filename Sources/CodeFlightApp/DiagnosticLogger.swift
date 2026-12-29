@@ -29,9 +29,21 @@ final class DiagnosticLogger: @unchecked Sendable {
 
     var currentLogURL: URL { directoryURL.appendingPathComponent("codeflight.log") }
 
+    private static func defaultDirectoryURL() -> URL {
+        // Isolate unit-test logs in a temporary directory so running `swift test` or Xcode tests
+        // never pollutes the user's real `~/Library/Logs/CodeFlight/codeflight.log`.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+            || ProcessInfo.processInfo.processName == "xctest"
+            || NSClassFromString("XCTestCase") != nil {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("CodeFlightTestLogs", isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Logs/CodeFlight", isDirectory: true)
+    }
+
     init(
-        directoryURL: URL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/CodeFlight", isDirectory: true),
+        directoryURL: URL = DiagnosticLogger.defaultDirectoryURL(),
         maxFileBytes: Int = 2 * 1024 * 1024,
         maxRotatedFiles: Int = 3
     ) {

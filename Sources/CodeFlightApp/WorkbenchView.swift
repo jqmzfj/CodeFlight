@@ -1040,6 +1040,7 @@ struct WorkbenchView: View {
                             let isDirty = isActive && model.hasUnsavedEdits
                             let fileName = URL(fileURLWithPath: path).lastPathComponent
                             let relPath = relativeDisplayPath(for: path)
+                            let tabIdx = tabs.firstIndex(of: path) ?? 0
                             EditorFileTab(
                                 fileName: fileName,
                                 relPath: relPath,
@@ -1048,10 +1049,12 @@ struct WorkbenchView: View {
                                 isActive: isActive,
                                 isDirty: isDirty,
                                 canCloseOthers: tabs.count > 1,
+                                canCloseRight: tabIdx + 1 < tabs.count,
                                 language: model.language,
                                 onSelect: { if !isActive { model.openFilePath(path) } },
                                 onClose: { model.closeOpenFile(path) },
                                 onCloseOthers: { model.closeOtherOpenFiles(keeping: path) },
+                                onCloseRight: { model.closeOpenFilesToRight(of: path) },
                                 onCloseAll: { model.closeAllOpenFiles() },
                                 onCopyRelativePath: {
                                     NSPasteboard.general.clearContents()
@@ -1694,10 +1697,12 @@ struct EditorFileTab: View {
     let isActive: Bool
     let isDirty: Bool
     let canCloseOthers: Bool
+    let canCloseRight: Bool
     let language: AppLanguage
     let onSelect: () -> Void
     let onClose: () -> Void
     let onCloseOthers: () -> Void
+    let onCloseRight: () -> Void
     let onCloseAll: () -> Void
     let onCopyRelativePath: () -> Void
     let onCopyFullPath: () -> Void
@@ -1762,6 +1767,8 @@ struct EditorFileTab: View {
             Button(Copy.t("关闭", "Close", language: language), action: onClose)
             Button(Copy.t("关闭其他标签", "Close Other Tabs", language: language), action: onCloseOthers)
                 .disabled(!canCloseOthers)
+            Button(Copy.t("关闭右侧标签", "Close Tabs to the Right", language: language), action: onCloseRight)
+                .disabled(!canCloseRight)
             Button(Copy.t("关闭全部标签", "Close All Tabs", language: language), action: onCloseAll)
         }
     }

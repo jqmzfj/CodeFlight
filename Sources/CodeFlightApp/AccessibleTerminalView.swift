@@ -31,6 +31,20 @@ final class WorkbenchTerminalView: LocalProcessTerminalView {
         return rows.joined(separator: "\n") as NSString
     }
 
+    /// Safely returns up to `maxLines` trailing lines of terminal output (redacted)
+    /// for MCP `get_terminal_output` without exposing credentials or mutating state.
+    func recentOutput(maxLines: Int = 120) -> String {
+        let clamped = min(max(1, maxLines), 300)
+        let visibleCount = max(0, terminalDimensions.rows)
+        var lines = visibleRowsText(0..<visibleCount)
+            .map { $0.replacingOccurrences(of: "\\s+$", with: "", options: .regularExpression) }
+        while let last = lines.last, last.isEmpty {
+            lines.removeLast()
+        }
+        let tail = Array(lines.suffix(clamped)).joined(separator: "\n")
+        return GitDiagnosticRedactor.redact(tail)
+    }
+
     override func accessibilityValue() -> Any? { screenText() as String }
     override func accessibilityNumberOfCharacters() -> Int { screenText().length }
     override func accessibilityVisibleCharacterRange() -> NSRange {

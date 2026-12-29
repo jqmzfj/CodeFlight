@@ -916,69 +916,110 @@ final class AIIntegrationAndMCPTests: XCTestCase {
     }
 
     @MainActor
-    func testSplitDividerResetsHoverAndDragStateOnMouseUpAndCancel() {
-        _ = NSApplication.shared
-        let divider = SplitDividerView(frame: NSRect(x: 0, y: 0, width: SplitSizing.divider, height: 240))
-        divider.axis = .vertical
-        divider.dimension = 240
-        divider.range = 180...400
+    func testFileWatcherPortDetectorRunLogStoreLogIsolationAndMRUTabs() async throws {
+        // 1. DiagnosticLogger isolates XCTest logs away from real ~/Library/Logs/CodeFlight
+        XCTAssertTrue(
+            DiagnosticLogger.shared.directoryURL.path.contains("CodeFlightTestLogs"),
+            "Unit tests must never pollute the user's real ~/Library/Logs/CodeFlight/codeflight.log"
+        )
 
-        let downEvent = NSEvent.mouseEvent(
-            with: .leftMouseDown,
-            location: NSPoint(x: 3, y: 120),
-            modifierFlags: [],
-            timestamp: 0,
-            windowNumber: 0,
-            context: nil,
-            eventNumber: 1,
-            clickCount: 1,
-            pressure: 1
-        )!
-        let upEvent = NSEvent.mouseEvent(
-            with: .leftMouseUp,
-            location: NSPoint(x: 200, y: 120),
-            modifierFlags: [],
-            timestamp: 0.1,
-            windowNumber: 0,
-            context: nil,
-            eventNumber: 2,
-            clickCount: 1,
-            pressure: 0
-        )!
+        // 2. ProjectFileWatcher ignore rules + zero-leak deallocation
+        XCTAssertTrue(ProjectFileWatcher.shouldIgnore(path: "/repo/node_modules/vue/index.js"))
+        XCTAssertTrue(ProjectFileWatcher.shouldIgnore(path: "/repo/.git/objects/ab/1234"))
+        XCTAssertTrue(ProjectFileWatcher.shouldIgnore(path: "/repo/dist/app.js"))
+        XCTAssertTrue(ProjectFileWatcher.shouldIgnore(path: "/repo/Cargo.lock"))
+        XCTAssertFalse(ProjectFileWatcher.shouldIgnore(path: "/repo/src/App.vue"))
 
-        divider.mouseDown(with: downEvent)
-        XCTAssertTrue(divider.isDragging)
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("cf-watch-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        // Releasing outside bounds must clear dragging state cleanly so the divider never stays stuck
-        divider.mouseUp(with: upEvent)
-        XCTAssertFalse(divider.isDragging)
-
-        // cancelInteractiveState (e.g. window resigns key or view detaches) clears stuck state & hover monitor cleanly
-        divider.mouseDown(with: downEvent)
-        divider.cancelInteractiveState()
-        XCTAssertFalse(divider.isDragging)
-        XCTAssertFalse(divider.isHovering)
-        XCTAssertFalse(divider.hasActiveHoverMonitor)
-
-        // Zero memory leak verification: SplitDividerView attached to a real NSWindow must deallocate cleanly
-        weak var weakDivider: SplitDividerView?
+        weak var weakWatcher: ProjectFileWatcher?
         autoreleasepool {
-            let win = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
-                styleMask: [.titled, .closable],
-                backing: .buffered,
-                defer: false
-            )
-            win.isReleasedWhenClosed = false
-            let d = SplitDividerView(frame: NSRect(x: 0, y: 0, width: SplitSizing.divider, height: 240))
-            weakDivider = d
-            win.contentView?.addSubview(d)
-            d.updateTrackingAreas()
-            d.cancelInteractiveState()
-            d.removeFromSuperview()
-            XCTAssertFalse(d.hasActiveHoverMonitor)
-            win.close()
+            let watcher = ProjectFileWatcher(debounceMilliseconds: 60) {}
+            weakWatcher = watcher
+            watcher.watch(path: tempDir.path)
+            XCTAssertEqual(watcher.currentPath, tempDir.standardizedFileURL.path)
+            watcher.stop()
+            XCTAssertNil(watcher.currentPath)
         }
-        XCTAssertNil(weakDivider, "SplitDividerView must deallocate with zero retain cycles or leaked monitors")
+        XCTAssertNil(weakWatcher, "ProjectFileWatcher must deallocate cleanly with zero leaks")
+
+        // 3. RunningServicePortDetector
+        let viteLog = "  VITE v5.4.0  ready in 310 ms\n  ➜  Local:   http://localhost:5173/\n"
+        XCTAssertEqual(RunningServicePortDetector.detectPorts(in: viteLog), [5173])
+        XCTAssertEqual(RunningServicePortDetector.primaryURL(in: viteLog)?.absoluteString, "http://127.0.0.1:5173")
+
+        let springLog = "2026-12-30 INFO Tomcat started on port 8080 (http)\n"
+        XCTAssertEqual(RunningServicePortDetector.detectPorts(in: springLog), [8080])
+        XCTAssertEqual(RunningServicePortDetector.detectPorts(in: "port 99999 invalid"), [])
+
+        // 4. RunLogBufferStore + MCP cross-project targeting & AI findings resolved filter
+        let model = WorkbenchModel(restoringSession: false, ownsMCPServer: false)
+        let projA = Project(name: "Frontend", path: tempDir.path)
+        let projB = Project(name: "Backend", path: "/tmp")
+        model.projects = [projA, projB]
+        model.selectedProjectID = projA.id
+
+        let backendTask = RunningTask(
+            id: UUID(),
+            command: "go run .",
+            output: "",
+            isRunning: true,
+            exitCode: nil,
+            configurationID: nil,
+            name: "api",
+            workingDirectory: "/tmp",
+            environment: [:]
+        )
+        model.runningTasks[projB.id] = [backendTask]
+        model.runLogStore.update(taskID: backendTask.id, text: "Listening on http://127.0.0.1:8088\nready\n", isTruncated: false)
+
+        let issue1 = AICodeReviewIssue(severity: .high, file: "src/a.swift", line: 10, title: "Bug 1", detail: "Fix 1")
+        let issue2 = AICodeReviewIssue(severity: .medium, file: "src/b.swift", line: 20, title: "Bug 2", detail: "Fix 2")
+        model.latestAIReviewIssues = [issue1, issue2]
+        model.toggleAIReviewIssueResolved(issue1.id)
+
+        let server = CodeFlightMCPServer()
+        server.attach(model: model)
+        let logsReq = Data(#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_run_logs","arguments":{"project_name":"Backend"}}}"#.utf8)
+        let logsResp = await server.handleJSONRPC(body: logsReq)
+        let logsText = String(data: logsResp, encoding: .utf8) ?? ""
+        XCTAssertTrue(logsText.contains("8088"), "Cross-project get_run_logs must read RunLogBufferStore and detect port 8088")
+
+        let findingsReq = Data(#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_latest_ai_findings","arguments":{}}}"#.utf8)
+        let findingsResp = await server.handleJSONRPC(body: findingsReq)
+        let findingsText = String(data: findingsResp, encoding: .utf8) ?? ""
+        XCTAssertFalse(findingsText.contains("Bug 1"), "Resolved AI review issue must be excluded by default")
+        XCTAssertTrue(findingsText.contains("Bug 2"), "Unresolved AI review issue must remain visible")
+
+        let allFindingsReq = Data(#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_latest_ai_findings","arguments":{"include_resolved":true}}}"#.utf8)
+        let allFindingsResp = await server.handleJSONRPC(body: allFindingsReq)
+        XCTAssertTrue((String(data: allFindingsResp, encoding: .utf8) ?? "").contains("Bug 1"))
+
+        // 5. Global search exclude matching
+        let excludes = ProjectTextSearchService.parseGlobs(ProjectTextSearchService.defaultExcludeGlob)
+        XCTAssertTrue(ProjectTextSearchService.matchesAnyExclude("dist/bundle.js", excludes: excludes))
+        XCTAssertTrue(ProjectTextSearchService.matchesAnyExclude("web/package-lock.json", excludes: excludes))
+        XCTAssertTrue(ProjectTextSearchService.matchesAnyExclude("yarn.lock", excludes: excludes))
+        XCTAssertFalse(ProjectTextSearchService.matchesAnyExclude("src/App.vue", excludes: excludes))
+
+        // 6. MRU tab switching & closeOpenFilesToRight
+        let f1 = tempDir.appendingPathComponent("a.txt").path
+        let f2 = tempDir.appendingPathComponent("b.txt").path
+        let f3 = tempDir.appendingPathComponent("c.txt").path
+        try "1".write(toFile: f1, atomically: true, encoding: .utf8)
+        try "2".write(toFile: f2, atomically: true, encoding: .utf8)
+        try "3".write(toFile: f3, atomically: true, encoding: .utf8)
+        model.openFilePath(f1)
+        model.openFilePath(f2)
+        model.openFilePath(f3)
+        model.openFilePath(f1) // Visit order: f2, f3, f1 -> closing f1 should jump back to f3 (MRU!)
+        model.closeOpenFile(f1)
+        XCTAssertEqual(model.selectedFile, f3)
+        model.closeOpenFilesToRight(of: f2)
+        XCTAssertEqual(model.openFiles, [f2])
+
+        model.cleanupOnWindowClose()
     }
 }

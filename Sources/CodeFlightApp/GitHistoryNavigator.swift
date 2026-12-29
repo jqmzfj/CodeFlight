@@ -113,6 +113,12 @@ struct GitHistoryNavigator: View {
 
     private var allRemoteFolders: [String] {
         var folders: Set<String> = []
+        for branch in model.gitBranches {
+            let parts = branch.split(separator: "/")
+            if parts.count > 1 {
+                folders.insert("local/\(parts[0])")
+            }
+        }
         for branch in model.gitRemoteBranches {
             let parts = branch.split(separator: "/")
             if parts.count > 1 {
@@ -546,8 +552,39 @@ struct GitHistoryNavigator: View {
         let allLocal = filtered(model.gitBranches)
         let visible = showOnlyFavorites ? allLocal.filter { favoriteBranches.contains($0) } : allLocal
         let list = GitBranchOrdering.currentFirst(visible, current: model.gitBranch)
-        ForEach(list, id: \.self) { branch in
-            branchRow(name: branch, displayName: branch, prefix: "refs/heads/", depth: 1)
+        if groupByDirectory {
+            let direct = list.filter { !$0.contains("/") }
+            let nested = list.filter { $0.contains("/") }
+            let grouped = Dictionary(grouping: nested) { branch -> String in
+                String(branch.split(separator: "/", maxSplits: 1).first ?? "")
+            }
+            ForEach(direct, id: \.self) { branch in
+                branchRow(name: branch, displayName: branch, prefix: "refs/heads/", depth: 1)
+            }
+            ForEach(grouped.keys.sorted(), id: \.self) { folder in
+                let folderKey = "local/\(folder)"
+                let isExpandedBinding = Binding(
+                    get: { expandedFolders.contains(folderKey) },
+                    set: { expanded in
+                        if expanded { expandedFolders.insert(folderKey) }
+                        else { expandedFolders.remove(folderKey) }
+                    }
+                )
+                branchFolderRow(title: folder, isExpanded: isExpandedBinding, depth: 1)
+
+                if expandedFolders.contains(folderKey) {
+                    let children = GitBranchOrdering.currentFirst(grouped[folder] ?? [], current: model.gitBranch)
+                    ForEach(children, id: \.self) { branch in
+                        let prefixStr = folder + "/"
+                        let displayName = branch.hasPrefix(prefixStr) ? String(branch.dropFirst(prefixStr.count)) : branch
+                        branchRow(name: branch, displayName: displayName, prefix: "refs/heads/", depth: 2)
+                    }
+                }
+            }
+        } else {
+            ForEach(list, id: \.self) { branch in
+                branchRow(name: branch, displayName: branch, prefix: "refs/heads/", depth: 1)
+            }
         }
     }
 
