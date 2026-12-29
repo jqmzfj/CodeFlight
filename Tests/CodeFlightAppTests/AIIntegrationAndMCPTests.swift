@@ -906,4 +906,12 @@ final class AIIntegrationAndMCPTests: XCTestCase {
         primary.cleanupOnWindowClose()
         detached.cleanupOnWindowClose()
     }
+
+    func testGitBranchTreeMetricsStrictlyIndentNestedSubfolders() {
+        XCTAssertEqual(GitBranchTreeMetrics.leadingIndent(depth: 0), 0)
+        XCTAssertGreaterThan(GitBranchTreeMetrics.leadingIndent(depth: 1), GitBranchTreeMetrics.leadingIndent(depth: 0))
+        XCTAssertGreaterThan(GitBranchTreeMetrics.leadingIndent(depth: 2), GitBranchTreeMetrics.leadingIndent(depth: 1))
+        XCTAssertGreaterThan(GitBranchTreeMetrics.leadingIndent(depth: 3), GitBranchTreeMetrics.leadingIndent(depth: 2))
+        XCTAssertEqual(GitBranchTreeMetrics.leadingIndent(depth: -1), 0)
+    }
 }

@@ -12,6 +12,15 @@ enum GitBranchOrdering {
     }
 }
 
+/// Explicit per-level indentation for the Git branch tree so nested remote
+/// subfolders (e.g. `company/feat/...`) never align flush with top-level remotes.
+enum GitBranchTreeMetrics {
+    static let indentStep: CGFloat = 14
+    static func leadingIndent(depth: Int) -> CGFloat {
+        CGFloat(max(0, depth)) * indentStep
+    }
+}
+
 /// Selecting a reference only changes the log scope. Repository mutations are
 /// explicit context-menu actions using the existing checked model operations.
 struct GitHistoryNavigator: View {
@@ -168,44 +177,17 @@ struct GitHistoryNavigator: View {
                         .workbenchRowHover(selected: selection == "HEAD", cornerRadius: 6)
                         .onTapGesture { selection = "HEAD" }
 
-                        DisclosureGroup(isExpanded: $localExpanded) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                localBranchesTree
-                            }
-                            .padding(.top, 2)
-                        } label: {
-                            Text(text("本地", "Local"))
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
+                        treeSection(title: text("本地", "Local"), isExpanded: $localExpanded) {
+                            localBranchesTree
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.top, 2)
 
-                        DisclosureGroup(isExpanded: $remoteExpanded) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                remoteBranchesTree
-                            }
-                            .padding(.top, 2)
-                        } label: {
-                            Text(text("远程", "Remote"))
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
+                        treeSection(title: text("远程", "Remote"), isExpanded: $remoteExpanded) {
+                            remoteBranchesTree
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.top, 2)
 
-                        DisclosureGroup(isExpanded: $tagsExpanded) {
-                            VStack(alignment: .leading, spacing: 1) {
-                                tagsTree
-                            }
-                            .padding(.top, 2)
-                        } label: {
-                            Text(text("标签", "Tags"))
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(.secondary)
+                        treeSection(title: text("标签", "Tags"), isExpanded: $tagsExpanded) {
+                            tagsTree
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.top, 2)
 
                         if !search.isEmpty && filtered(model.gitBranches + model.gitRemoteBranches + model.gitTags).isEmpty {
                             Text(text("没有匹配的引用", "No matching references"))
@@ -492,12 +474,80 @@ struct GitHistoryNavigator: View {
     }
 
     @ViewBuilder
+    private func treeSection<Content: View>(
+        title: String,
+        isExpanded: Binding<Bool>,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Button {
+                isExpanded.wrappedValue.toggle()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                    Text(title)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 6)
+                .frame(height: 22)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+                .workbenchRowHover(selected: false, cornerRadius: 5)
+            }
+            .buttonStyle(.plain)
+
+            if isExpanded.wrappedValue {
+                VStack(alignment: .leading, spacing: 1) {
+                    content()
+                }
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    @ViewBuilder
+    private func branchFolderRow(title: String, isExpanded: Binding<Bool>, depth: Int) -> some View {
+        Button {
+            isExpanded.wrappedValue.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 12)
+                Image(systemName: "folder")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 14)
+                Text(title)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
+            .padding(.leading, 6 + GitBranchTreeMetrics.leadingIndent(depth: depth))
+            .padding(.trailing, 8)
+            .frame(height: 22)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .workbenchRowHover(selected: false, cornerRadius: 6)
+        }
+        .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
     private var localBranchesTree: some View {
         let allLocal = filtered(model.gitBranches)
         let visible = showOnlyFavorites ? allLocal.filter { favoriteBranches.contains($0) } : allLocal
         let list = GitBranchOrdering.currentFirst(visible, current: model.gitBranch)
         ForEach(list, id: \.self) { branch in
-            branchRow(name: branch, displayName: branch, prefix: "refs/heads/")
+            branchRow(name: branch, displayName: branch, prefix: "refs/heads/", depth: 1)
         }
     }
 
@@ -517,7 +567,9 @@ struct GitHistoryNavigator: View {
                         else { expandedFolders.remove(remoteName) }
                     }
                 )
-                DisclosureGroup(isExpanded: isExpandedBinding) {
+                branchFolderRow(title: remoteName, isExpanded: isExpandedBinding, depth: 1)
+
+                if expandedFolders.contains(remoteName) {
                     let branchesInRemote = (grouped[remoteName] ?? []).sorted()
                     // Sub-group by subfolder if any (like feature/...)
                     let subGrouped = Dictionary(grouping: branchesInRemote) { branch -> String in
@@ -527,12 +579,12 @@ struct GitHistoryNavigator: View {
                         }
                         return ""
                     }
-                    // Direct branches without subfolder
+                    // Direct branches without subfolder (indented under remote)
                     ForEach(subGrouped[""] ?? [], id: \.self) { branch in
                         let displayName = branch.hasPrefix(remoteName + "/") ? String(branch.dropFirst(remoteName.count + 1)) : branch
-                        branchRow(name: branch, displayName: displayName, prefix: "refs/remotes/")
+                        branchRow(name: branch, displayName: displayName, prefix: "refs/remotes/", depth: 2)
                     }
-                    // Subfolders (e.g. feature)
+                    // Subfolders (e.g. feat, legacy — clearly indented under remote)
                     ForEach(subGrouped.keys.filter { !$0.isEmpty }.sorted(), id: \.self) { subFolder in
                         let subFolderKey = "\(remoteName)/\(subFolder)"
                         let subExpandedBinding = Binding(
@@ -542,25 +594,21 @@ struct GitHistoryNavigator: View {
                                 else { expandedFolders.remove(subFolderKey) }
                             }
                         )
-                        DisclosureGroup(isExpanded: subExpandedBinding) {
+                        branchFolderRow(title: subFolder, isExpanded: subExpandedBinding, depth: 2)
+
+                        if expandedFolders.contains(subFolderKey) {
                             ForEach(subGrouped[subFolder] ?? [], id: \.self) { branch in
                                 let fullSub = "\(remoteName)/\(subFolder)/"
                                 let displayName = branch.hasPrefix(fullSub) ? String(branch.dropFirst(fullSub.count)) : branch
-                                branchRow(name: branch, displayName: displayName, prefix: "refs/remotes/")
+                                branchRow(name: branch, displayName: displayName, prefix: "refs/remotes/", depth: 3)
                             }
-                        } label: {
-                            Label(subFolder, systemImage: "folder")
-                                .font(.system(size: 11))
                         }
                     }
-                } label: {
-                    Label(remoteName, systemImage: "folder")
-                        .font(.system(size: 11))
                 }
             }
         } else {
             ForEach(list, id: \.self) { branch in
-                branchRow(name: branch, displayName: branch, prefix: "refs/remotes/")
+                branchRow(name: branch, displayName: branch, prefix: "refs/remotes/", depth: 1)
             }
         }
     }
@@ -569,11 +617,11 @@ struct GitHistoryNavigator: View {
     private var tagsTree: some View {
         let allTags = filtered(model.gitTags)
         ForEach(allTags, id: \.self) { tag in
-            branchRow(name: tag, displayName: tag, prefix: "refs/tags/")
+            branchRow(name: tag, displayName: tag, prefix: "refs/tags/", depth: 1)
         }
     }
 
-    private func branchRow(name: String, displayName: String, prefix: String) -> some View {
+    private func branchRow(name: String, displayName: String, prefix: String, depth: Int = 0) -> some View {
         let reference = prefix + name
         let selected = selection == reference
         let current = prefix == "refs/heads/" && name == model.gitBranch
@@ -634,7 +682,8 @@ struct GitHistoryNavigator: View {
                     .font(.system(size: 9, weight: .semibold))
             }
         }
-        .padding(.horizontal, 8)
+        .padding(.leading, 8 + GitBranchTreeMetrics.leadingIndent(depth: depth))
+        .padding(.trailing, 8)
         .frame(height: 22)
         .workbenchRowHover(selected: selected, cornerRadius: 6)
         .onTapGesture(count: 2) {
