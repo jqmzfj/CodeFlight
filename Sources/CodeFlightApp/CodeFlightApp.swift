@@ -3428,17 +3428,17 @@ final class SplitDividerView: NSView {
 
     private var activeCursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
 
-    private func isPointerInsideBounds() -> Bool {
+    private func isPointerInsideBounds(tolerance: CGFloat = 1.5) -> Bool {
         guard let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor else { return false }
         let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        return bounds.contains(local)
+        return bounds.insetBy(dx: -tolerance, dy: -tolerance).contains(local)
     }
 
     private func installHoverMonitorIfNeeded() {
         guard hoverMonitor == nil else { return }
         hoverMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseUp, .scrollWheel]) { [weak self] event in
             guard let self else { return event }
-            if self.start == nil && !self.isPointerInsideBounds() {
+            if self.start == nil && !self.isPointerInsideBounds(tolerance: 1.5) {
                 self.setHovering(false)
                 NSCursor.arrow.set()
             }
@@ -3517,11 +3517,9 @@ final class SplitDividerView: NSView {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        let inside = start != nil || isPointerInsideBounds()
-        setHovering(inside)
-        if inside {
-            activeCursor.set()
-        }
+        guard window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor else { return }
+        setHovering(true)
+        activeCursor.set()
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -3532,7 +3530,7 @@ final class SplitDividerView: NSView {
     }
 
     override func cursorUpdate(with event: NSEvent) {
-        if start != nil || isPointerInsideBounds() {
+        if start != nil || (window?.isKeyWindow == true && !isHiddenOrHasHiddenAncestor) {
             setHovering(true)
             activeCursor.set()
         } else {
