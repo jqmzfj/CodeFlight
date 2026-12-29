@@ -3394,6 +3394,7 @@ struct SplitDivider: NSViewRepresentable {
 
     func makeNSView(context: Context) -> SplitDividerView { SplitDividerView() }
     func updateNSView(_ view: SplitDividerView, context: Context) {
+        let axisChanged = view.axis != axis
         view.axis = axis; view.dimension = dimension; view.range = range; view.inverted = inverted
         view.change = { dimension = $0 }; view.reset = reset; view.commit = commit
         view.setAccessibilityElement(true)
@@ -3401,8 +3402,9 @@ struct SplitDivider: NSViewRepresentable {
         view.setAccessibilityLabel(axis == .vertical ? "调整左右分栏 / Resize columns" : "调整上下分栏 / Resize rows")
         view.setAccessibilityValue(Int(dimension))
         view.toolTip = "拖动调整，双击恢复默认 / Drag to resize; double-click to reset"
-        view.window?.invalidateCursorRects(for: view)
-        view.needsDisplay = true
+        if axisChanged {
+            view.needsDisplay = true
+        }
     }
 }
 
@@ -3416,40 +3418,112 @@ final class SplitDividerView: NSView {
     var commit: (() -> Void)?
     private var start: (point: NSPoint, dimension: CGFloat)?
     private var hovering = false
+    private var dragCursorPushed = false
+
+    var isHovering: Bool { hovering }
+    var isDragging: Bool { start != nil }
     override var acceptsFirstResponder: Bool { true }
+
+    private var activeCursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
+
+    private func isPointerInsideBounds() -> Bool {
+        guard let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor else { return false }
+        let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return bounds.contains(local)
+    }
+
+    private func setHovering(_ newValue: Bool) {
+        guard hovering != newValue else { return }
+        hovering = newValue
+        needsDisplay = true
+    }
+
+    private func pushDragCursor() {
+        guard !dragCursorPushed else { return }
+        dragCursorPushed = true
+        activeCursor.push()
+    }
+
+    private func popDragCursor() {
+        guard dragCursorPushed else { return }
+        dragCursorPushed = false
+        NSCursor.pop()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+        if let window {
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(handleWindowResignKey),
+                name: NSWindow.didResignKeyNotification,
+                object: window
+            )
+        } else {
+            cancelInteractiveState()
+        }
+    }
+
+    @objc private func handleWindowResignKey() {
+        cancelInteractiveState()
+    }
+
+    func cancelInteractiveState() {
+        let wasActive = start != nil || hovering || dragCursorPushed
+        start = nil
+        popDragCursor()
+        hovering = false
+        if wasActive {
+            NSCursor.arrow.set()
+            needsDisplay = true
+        }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
+        // Single authoritative tracking area: activeInKeyWindow prevents fighting with
+        // popovers/sheets/other controls, and avoids resetCursorRects conflicts.
         addTrackingArea(NSTrackingArea(
             rect: .zero,
-            options: [.mouseEnteredAndExited, .mouseMoved, .cursorUpdate, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
             owner: self
         ))
-    }
-    private var activeCursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
-    override func mouseEntered(with event: NSEvent) {
-        hovering = true
-        activeCursor.set()
-        needsDisplay = true
-    }
-    override func mouseMoved(with event: NSEvent) {
-        if !hovering {
-            hovering = true
-            needsDisplay = true
+        if start == nil {
+            let inside = isPointerInsideBounds()
+            if hovering && !inside {
+                setHovering(false)
+                NSCursor.arrow.set()
+            }
         }
-        activeCursor.set()
     }
+
+    override func mouseEntered(with event: NSEvent) {
+        let inside = start != nil || isPointerInsideBounds()
+        setHovering(inside)
+        if inside {
+            activeCursor.set()
+        }
+    }
+
     override func mouseExited(with event: NSEvent) {
-        hovering = false
+        setHovering(false)
         if start == nil {
             NSCursor.arrow.set()
         }
-        needsDisplay = true
     }
+
     override func cursorUpdate(with event: NSEvent) {
-        activeCursor.set()
+        if start != nil || isPointerInsideBounds() {
+            setHovering(true)
+            activeCursor.set()
+        } else {
+            setHovering(false)
+            NSCursor.arrow.set()
+        }
     }
+
     override func keyDown(with event: NSEvent) {
         let step: CGFloat = event.modifierFlags.contains(.shift) ? 24 : 4
         let direction: CGFloat
@@ -3464,9 +3538,7 @@ final class SplitDividerView: NSView {
     override var intrinsicContentSize: NSSize {
         axis == .vertical ? NSSize(width: SplitSizing.divider, height: NSView.noIntrinsicMetric) : NSSize(width: NSView.noIntrinsicMetric, height: SplitSizing.divider)
     }
-    override func resetCursorRects() {
-        addCursorRect(bounds, cursor: activeCursor)
-    }
+
     override func draw(_ dirtyRect: NSRect) {
         // Keep floating rounded panes completely clean at rest (no permanent hairline divider);
         // reveal the subtle accent track & grabber pill only while hovering or actively dragging.
@@ -3489,27 +3561,45 @@ final class SplitDividerView: NSView {
             }
         }
     }
+
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        activeCursor.set()
-        if event.clickCount == 2 { start = nil; reset?(); needsDisplay = true; return }
+        if event.clickCount == 2 {
+            start = nil
+            popDragCursor()
+            reset?()
+            setHovering(isPointerInsideBounds())
+            if !hovering { NSCursor.arrow.set() }
+            needsDisplay = true
+            return
+        }
         start = (event.locationInWindow, dimension)
+        hovering = true
+        pushDragCursor()
         needsDisplay = true
     }
+
     override func mouseDragged(with event: NSEvent) {
         guard let start else { return }
-        activeCursor.set()
         // AppKit window coordinates point up. A positive vertical delta grows
         // a bottom pane; a horizontal delta grows a left pane.
         let delta = (axis == .vertical ? event.locationInWindow.x - start.point.x : event.locationInWindow.y - start.point.y) * (inverted ? -1 : 1)
         let value = SplitSizing.fitted(start.dimension + delta, to: range)
         dimension = value; change?(value)
     }
+
     override func mouseUp(with event: NSEvent) {
         if start != nil {
             start = nil
+            popDragCursor()
             commit?()
-            if !hovering { NSCursor.arrow.set() }
+            let stillInside = isPointerInsideBounds()
+            hovering = stillInside
+            if stillInside {
+                activeCursor.set()
+            } else {
+                NSCursor.arrow.set()
+            }
             needsDisplay = true
         }
     }

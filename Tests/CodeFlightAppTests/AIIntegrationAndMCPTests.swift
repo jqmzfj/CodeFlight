@@ -914,4 +914,51 @@ final class AIIntegrationAndMCPTests: XCTestCase {
         XCTAssertGreaterThan(GitBranchTreeMetrics.leadingIndent(depth: 3), GitBranchTreeMetrics.leadingIndent(depth: 2))
         XCTAssertEqual(GitBranchTreeMetrics.leadingIndent(depth: -1), 0)
     }
+
+    @MainActor
+    func testSplitDividerResetsHoverAndDragStateOnMouseUpAndCancel() {
+        _ = NSApplication.shared
+        let divider = SplitDividerView(frame: NSRect(x: 0, y: 0, width: SplitSizing.divider, height: 240))
+        divider.axis = .vertical
+        divider.dimension = 240
+        divider.range = 180...400
+
+        let downEvent = NSEvent.mouseEvent(
+            with: .leftMouseDown,
+            location: NSPoint(x: 3, y: 120),
+            modifierFlags: [],
+            timestamp: 0,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 1,
+            clickCount: 1,
+            pressure: 1
+        )!
+        let upEvent = NSEvent.mouseEvent(
+            with: .leftMouseUp,
+            location: NSPoint(x: 200, y: 120),
+            modifierFlags: [],
+            timestamp: 0.1,
+            windowNumber: 0,
+            context: nil,
+            eventNumber: 2,
+            clickCount: 1,
+            pressure: 0
+        )!
+
+        divider.mouseDown(with: downEvent)
+        XCTAssertTrue(divider.isDragging)
+        XCTAssertTrue(divider.isHovering)
+
+        // Releasing outside bounds must clear BOTH dragging and hovering so the divider never stays stuck
+        divider.mouseUp(with: upEvent)
+        XCTAssertFalse(divider.isDragging)
+        XCTAssertFalse(divider.isHovering)
+
+        // cancelInteractiveState (e.g. window resigns key or view detaches) clears stuck state cleanly
+        divider.mouseDown(with: downEvent)
+        divider.cancelInteractiveState()
+        XCTAssertFalse(divider.isDragging)
+        XCTAssertFalse(divider.isHovering)
+    }
 }
