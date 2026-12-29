@@ -3418,11 +3418,13 @@ final class SplitDividerView: NSView {
     var commit: (() -> Void)?
     private var start: (point: NSPoint, dimension: CGFloat)?
     private var hovering = false
-    private var dragCursorPushed = false
+    private var hoverMonitor: Any?
 
     var isHovering: Bool { hovering }
     var isDragging: Bool { start != nil }
+    var hasActiveHoverMonitor: Bool { hoverMonitor != nil }
     override var acceptsFirstResponder: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private var activeCursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
 
@@ -3432,22 +3434,42 @@ final class SplitDividerView: NSView {
         return bounds.contains(local)
     }
 
+    private func installHoverMonitorIfNeeded() {
+        guard hoverMonitor == nil else { return }
+        hoverMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseUp, .scrollWheel]) { [weak self] event in
+            guard let self else { return event }
+            if self.start == nil && !self.isPointerInsideBounds() {
+                self.setHovering(false)
+                NSCursor.arrow.set()
+            }
+            return event
+        }
+    }
+
+    private func removeHoverMonitor() {
+        if let monitor = hoverMonitor {
+            NSEvent.removeMonitor(monitor)
+            hoverMonitor = nil
+        }
+    }
+
     private func setHovering(_ newValue: Bool) {
+        if newValue {
+            installHoverMonitorIfNeeded()
+        } else {
+            removeHoverMonitor()
+        }
         guard hovering != newValue else { return }
         hovering = newValue
         needsDisplay = true
     }
 
-    private func pushDragCursor() {
-        guard !dragCursorPushed else { return }
-        dragCursorPushed = true
-        activeCursor.push()
-    }
-
-    private func popDragCursor() {
-        guard dragCursorPushed else { return }
-        dragCursorPushed = false
-        NSCursor.pop()
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            cancelInteractiveState()
+        }
     }
 
     override func viewDidMoveToWindow() {
@@ -3470,9 +3492,9 @@ final class SplitDividerView: NSView {
     }
 
     func cancelInteractiveState() {
-        let wasActive = start != nil || hovering || dragCursorPushed
+        let wasActive = start != nil || hovering || hoverMonitor != nil
         start = nil
-        popDragCursor()
+        removeHoverMonitor()
         hovering = false
         if wasActive {
             NSCursor.arrow.set()
@@ -3483,19 +3505,14 @@ final class SplitDividerView: NSView {
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         for area in trackingAreas { removeTrackingArea(area) }
-        // Single authoritative tracking area: activeInKeyWindow prevents fighting with
-        // popovers/sheets/other controls, and avoids resetCursorRects conflicts.
         addTrackingArea(NSTrackingArea(
             rect: .zero,
             options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
             owner: self
         ))
-        if start == nil {
-            let inside = isPointerInsideBounds()
-            if hovering && !inside {
-                setHovering(false)
-                NSCursor.arrow.set()
-            }
+        if start == nil && hovering && !isPointerInsideBounds() {
+            setHovering(false)
+            NSCursor.arrow.set()
         }
     }
 
@@ -3508,8 +3525,8 @@ final class SplitDividerView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        setHovering(false)
         if start == nil {
+            setHovering(false)
             NSCursor.arrow.set()
         }
     }
@@ -3566,42 +3583,85 @@ final class SplitDividerView: NSView {
         window?.makeFirstResponder(self)
         if event.clickCount == 2 {
             start = nil
-            popDragCursor()
             reset?()
-            setHovering(isPointerInsideBounds())
-            if !hovering { NSCursor.arrow.set() }
+            let inside = isPointerInsideBounds()
+            setHovering(inside)
+            if inside { activeCursor.set() } else { NSCursor.arrow.set() }
             needsDisplay = true
             return
         }
-        start = (event.locationInWindow, dimension)
+
+        let startPoint = event.locationInWindow
+        let startDim = dimension
+        start = (startPoint, startDim)
+        removeHoverMonitor()
         hovering = true
-        pushDragCursor()
+        activeCursor.set()
         needsDisplay = true
+
+        // Use AppKit's native synchronous event-tracking loop (same mechanism as NSSplitView)
+        // when hosted in a window so mouseUp is 100% guaranteed to terminate drag state even
+        // when dragging outside bounds or hitting min/max clamps.
+        guard let window else { return }
+        var lastEmitted = startDim.rounded()
+        window.trackEvents(
+            matching: [.leftMouseDragged, .leftMouseUp],
+            timeout: NSEvent.foreverDuration,
+            mode: .eventTracking
+        ) { [weak self] tracked, stop in
+            guard let self, let tracked else {
+                stop.pointee = true
+                return
+            }
+            switch tracked.type {
+            case .leftMouseDragged:
+                self.activeCursor.set()
+                let delta = (self.axis == .vertical
+                    ? tracked.locationInWindow.x - startPoint.x
+                    : tracked.locationInWindow.y - startPoint.y) * (self.inverted ? -1 : 1)
+                let fitted = SplitSizing.fitted(startDim + delta, to: self.range)
+                let snapped = fitted.rounded()
+                if abs(snapped - lastEmitted) >= 1.0 {
+                    lastEmitted = snapped
+                    self.dimension = snapped
+                    self.change?(snapped)
+                }
+            case .leftMouseUp:
+                stop.pointee = true
+            default:
+                break
+            }
+        }
+        finishDrag()
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let start else { return }
-        // AppKit window coordinates point up. A positive vertical delta grows
-        // a bottom pane; a horizontal delta grows a left pane.
+        activeCursor.set()
         let delta = (axis == .vertical ? event.locationInWindow.x - start.point.x : event.locationInWindow.y - start.point.y) * (inverted ? -1 : 1)
-        let value = SplitSizing.fitted(start.dimension + delta, to: range)
-        dimension = value; change?(value)
+        let value = SplitSizing.fitted(start.dimension + delta, to: range).rounded()
+        if abs(value - dimension) >= 1.0 {
+            dimension = value
+            change?(value)
+        }
     }
 
     override func mouseUp(with event: NSEvent) {
-        if start != nil {
-            start = nil
-            popDragCursor()
-            commit?()
-            let stillInside = isPointerInsideBounds()
-            hovering = stillInside
-            if stillInside {
-                activeCursor.set()
-            } else {
-                NSCursor.arrow.set()
-            }
-            needsDisplay = true
+        finishDrag()
+    }
+
+    private func finishDrag() {
+        guard start != nil else { return }
+        start = nil
+        commit?()
+        let stillInside = isPointerInsideBounds()
+        setHovering(stillInside)
+        if stillInside {
+            activeCursor.set()
+        } else {
+            NSCursor.arrow.set()
         }
+        needsDisplay = true
     }
     override func accessibilityPerformIncrement() -> Bool { adjust(24); return true }
     override func accessibilityPerformDecrement() -> Bool { adjust(-24); return true }

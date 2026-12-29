@@ -301,7 +301,7 @@ struct GitHistoryPanel: View {
     }
 
     private var historyDetails: some View {
-        WorkbenchSplit("history.details", initial: 240, minimum: 180, otherMinimum: 380, resizesSecond: true) {
+        WorkbenchSplit("history.details", initial: 240, minimum: 180, otherMinimum: 460, resizesSecond: true) {
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
                     Button {
@@ -317,35 +317,37 @@ struct GitHistoryPanel: View {
                     .help(text("显示或隐藏分支导航", "Toggle branch navigator"))
                     .accessibilityLabel(text("显示或隐藏分支导航", "Toggle branch navigator"))
 
-                    HStack(spacing: 5) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.tertiary)
-                        TextField(text("文本或哈希", "Text or hash"), text: $history.search)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 11))
-                            .focused($focusedArea, equals: .search)
-                            .onSubmit {
-                                history.selectVisibleCommit()
-                                if history.selectedHash != nil { focusedArea = .commits }
-                            }
-                            .onExitCommand { history.search = "" }
-                        if !history.search.isEmpty {
-                            Button { history.search = "" } label: {
-                                Image(systemName: "xmark.circle.fill")
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            HStack(spacing: 5) {
+                                Image(systemName: "magnifyingglass")
                                     .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.tertiary)
+                                TextField(text("文本或哈希", "Text or hash"), text: $history.search)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 11))
+                                    .focused($focusedArea, equals: .search)
+                                    .onSubmit {
+                                        history.selectVisibleCommit()
+                                        if history.selectedHash != nil { focusedArea = .commits }
+                                    }
+                                    .onExitCommand { history.search = "" }
+                                if !history.search.isEmpty {
+                                    Button { history.search = "" } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
                             }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 3.5)
-                    .frame(minWidth: 140, maxWidth: 200)
-                    .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(focusedArea == .search ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 0.75)
-                    )
+                            .padding(.horizontal, 8).padding(.vertical, 3.5)
+                            .frame(minWidth: 100, maxWidth: 180)
+                            .background(WorkbenchChrome.editor, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(focusedArea == .search ? Color.accentColor.opacity(0.55) : Color.primary.opacity(0.10), lineWidth: 0.75)
+                            )
 
                     // Branch filter
                     Menu {
@@ -457,8 +459,9 @@ struct GitHistoryPanel: View {
                     .fixedSize()
                     .help(text("按日期筛选提交历史", "Filter commits by date"))
                     .accessibilityLabel(text("按日期筛选提交历史", "Filter commits by date"))
-
-                    Spacer()
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     Button { refreshRepository() } label: {
                         Image(systemName: "arrow.clockwise")
@@ -503,9 +506,13 @@ struct GitHistoryPanel: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     if let failure { Text(failure).font(.caption).foregroundStyle(.orange).textSelection(.enabled).lineLimit(3) }
-                    HStack {
-                        Text(text("已加载 \(commits.count) 个提交", "\(commits.count) commits loaded")).font(.caption2).foregroundStyle(.secondary)
-                        Spacer()
+                    HStack(spacing: 8) {
+                        Text(text("已加载 \(commits.count) 个提交", "\(commits.count) commits loaded"))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 4)
                         if !commits.isEmpty {
                             Button {
                                 model.startAIGitSummary(
@@ -514,17 +521,23 @@ struct GitHistoryPanel: View {
                                 )
                             } label: {
                                 Label(text("AI 总结提交", "AI Summary"), systemImage: "sparkles")
+                                    .lineLimit(1)
                             }
                             .buttonStyle(.borderless)
                             .font(.caption2)
+                            .fixedSize(horizontal: true, vertical: false)
                         }
                         if loadingMore { ProgressView().controlSize(.mini) }
                         else if failure != nil {
                             Button(requiresRefresh ? text("刷新历史", "Refresh history") : text("重试", "Retry")) {
                                 (requiresRefresh || history.retryRefresh) ? reload() : loadMore()
-                            }.buttonStyle(.borderless)
+                            }
+                            .buttonStyle(.borderless)
+                            .fixedSize(horizontal: true, vertical: false)
                         } else if !reachedEnd {
-                            Button(text("加载更早的提交", "Load older commits")) { loadMore() }.buttonStyle(.borderless)
+                            Button(text("加载更早的提交", "Load older commits")) { loadMore() }
+                                .buttonStyle(.borderless)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }.font(.system(size: 11))
                 }.padding(.horizontal, 10).padding(.vertical, 5)

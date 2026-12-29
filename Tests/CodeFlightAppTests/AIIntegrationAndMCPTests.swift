@@ -955,10 +955,32 @@ final class AIIntegrationAndMCPTests: XCTestCase {
         XCTAssertFalse(divider.isDragging)
         XCTAssertFalse(divider.isHovering)
 
-        // cancelInteractiveState (e.g. window resigns key or view detaches) clears stuck state cleanly
+        // cancelInteractiveState (e.g. window resigns key or view detaches) clears stuck state & hover monitor cleanly
         divider.mouseDown(with: downEvent)
         divider.cancelInteractiveState()
         XCTAssertFalse(divider.isDragging)
         XCTAssertFalse(divider.isHovering)
+        XCTAssertFalse(divider.hasActiveHoverMonitor)
+
+        // Zero memory leak verification: SplitDividerView attached to a real NSWindow must deallocate cleanly
+        weak var weakDivider: SplitDividerView?
+        autoreleasepool {
+            let win = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 400, height: 300),
+                styleMask: [.titled, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            win.isReleasedWhenClosed = false
+            let d = SplitDividerView(frame: NSRect(x: 0, y: 0, width: SplitSizing.divider, height: 240))
+            weakDivider = d
+            win.contentView?.addSubview(d)
+            d.updateTrackingAreas()
+            d.cancelInteractiveState()
+            d.removeFromSuperview()
+            XCTAssertFalse(d.hasActiveHoverMonitor)
+            win.close()
+        }
+        XCTAssertNil(weakDivider, "SplitDividerView must deallocate with zero retain cycles or leaked monitors")
     }
 }
