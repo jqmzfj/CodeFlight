@@ -52,9 +52,20 @@ extension WorkbenchModel {
         showCommandPalette = false
     }
 
+    func requestOpenRecentFromPalette(_ item: RecentProjectItem) {
+        guard pendingPaletteAction == nil, pendingRecentProject == nil else { return }
+        pendingRecentProject = item
+        showCommandPalette = false
+    }
+
     /// A new sheet or native open panel must wait for the palette to finish
     /// dismissing. Resolve capabilities again; never execute on another project.
     func completePaletteDismissal() {
+        if let recent = pendingRecentProject {
+            pendingRecentProject = nil
+            openRecentProject(recent)
+            return
+        }
         guard let pending = pendingPaletteAction else { return }
         pendingPaletteAction = nil
         guard !pending.command.requiresProject || pending.projectID == selectedProjectID,
@@ -81,6 +92,13 @@ struct CommandPaletteView: View {
         let query = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return model.paletteActions.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
     }
+    private var matchingRecentProjects: [RecentProjectItem] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let list = model.recentProjects.filter {
+            q.isEmpty || $0.name.localizedCaseInsensitiveContains(q) || $0.displayPath.localizedCaseInsensitiveContains(q)
+        }
+        return Array(list.prefix(8))
+    }
     private var enabled: [PaletteCommand] { actions.filter(\.enabled).map(\.id) }
 
     var body: some View {
@@ -100,7 +118,7 @@ struct CommandPaletteView: View {
             Divider()
             ScrollViewReader { proxy in
                 ScrollView {
-                    if actions.isEmpty {
+                    if actions.isEmpty && matchingRecentProjects.isEmpty {
                         Text(text("没有匹配的操作", "No matching actions")).font(.system(size: 12)).foregroundStyle(.secondary).padding(30)
                     } else {
                         VStack(spacing: 2) {
@@ -120,6 +138,43 @@ struct CommandPaletteView: View {
                                 }.buttonStyle(.plain).disabled(!action.enabled).opacity(action.enabled ? 1 : 0.45)
                                     .accessibilityAddTraits(selected == action.id ? .isSelected : [])
                                     .help(action.title).id(action.id)
+                            }
+                            if !matchingRecentProjects.isEmpty {
+                                HStack {
+                                    Text(text("最近项目", "Recent Projects"))
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.top, actions.isEmpty ? 2 : 10)
+                                .padding(.bottom, 4)
+
+                                ForEach(matchingRecentProjects) { item in
+                                    Button { model.requestOpenRecentFromPalette(item) } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: item.pinned ? "pin.fill" : "folder")
+                                                .frame(width: 20)
+                                                .foregroundStyle(item.pinned ? Color.orange : Color.accentColor)
+                                            VStack(alignment: .leading, spacing: 1) {
+                                                Text(item.name)
+                                                    .font(.system(size: 12, weight: .medium))
+                                                    .lineLimit(1)
+                                                Text(item.displayPath)
+                                                    .font(.system(size: 10, design: .monospaced))
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                                    .truncationMode(.middle)
+                                            }
+                                            Spacer(minLength: 8)
+                                        }
+                                        .padding(.horizontal, 10).padding(.vertical, 6)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .workbenchRowHover(selected: false)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(item.path)
+                                }
                             }
                         }.padding(8)
                     }

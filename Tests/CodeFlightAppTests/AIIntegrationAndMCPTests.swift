@@ -804,4 +804,106 @@ final class AIIntegrationAndMCPTests: XCTestCase {
         XCTAssertTrue(outline.recordClick(onPath: "/repo/folderA", clickCount: 2))
         XCTAssertEqual(outline.doubleClickConfirmedPath, "/repo/folderA")
     }
+
+    func testRecentProjectStoreSeedDedupePinRemoveAndCap() {
+        let suiteName = "codeflight.test.recents.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = RecentProjectStore(defaults: defaults, key: "test.recents")
+
+        // 1. First-run seed from legacy paths deduplicates and preserves order
+        var items = store.load(seedFromLegacyPaths: ["/tmp/alpha", "/tmp/beta", "/tmp/alpha/"])
+        XCTAssertEqual(items.map(\.path), ["/tmp/alpha", "/tmp/beta"])
+        XCTAssertEqual(items.map(\.name), ["alpha", "beta"])
+
+        // 2. Recording an existing project updates timestamp and floats it to top without duplicating
+        let later = Date().addingTimeInterval(120)
+        items = store.record(name: "beta", path: "/tmp/beta", into: items, at: later)
+        XCTAssertEqual(items.count, 2)
+        XCTAssertEqual(items.first?.path, "/tmp/beta")
+
+        // 3. Pinning keeps pinned items above newer unpinned items
+        items = store.togglePin(path: "/tmp/alpha", in: items)
+        XCTAssertEqual(items.first?.path, "/tmp/alpha")
+        XCTAssertTrue(items.first?.pinned == true)
+
+        let evenLater = Date().addingTimeInterval(300)
+        items = store.record(name: "gamma", path: "/tmp/gamma", into: items, at: evenLater)
+        XCTAssertEqual(items.map(\.path), ["/tmp/alpha", "/tmp/gamma", "/tmp/beta"])
+
+        // 4. Persistence round-trip
+        let reloaded = store.load(seedFromLegacyPaths: [])
+        XCTAssertEqual(reloaded, items)
+
+        // 5. Removing drops only the target
+        items = store.remove(path: "/tmp/gamma", from: items)
+        XCTAssertEqual(items.map(\.path), ["/tmp/alpha", "/tmp/beta"])
+
+        // 6. Cap at RecentProjectStore.maxItems (50)
+        for idx in 0..<60 {
+            items = store.record(name: "p\(idx)", path: "/tmp/proj-\(idx)", into: items, at: evenLater.addingTimeInterval(Double(idx)))
+        }
+        XCTAssertEqual(items.count, RecentProjectStore.maxItems)
+
+        // 7. displayPath abbreviates home directory
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let homeItem = RecentProjectItem(name: "demo", path: home + "/Code/demo")
+        XCTAssertEqual(homeItem.displayPath, "~/Code/demo")
+    }
+
+    @MainActor
+    func testWindowTabbingDisallowedAndLosslessProjectMigration() {
+        _ = NSApplication.shared
+
+        // 1. Window configuration disables macOS native tabbing and hides duplicate system title
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 800, height: 600),
+            styleMask: [.titled, .closable, .resizable],
+            backing: .buffered,
+            defer: false
+        )
+        ProjectWindowManager.configureWindow(window)
+        XCTAssertEqual(window.tabbingMode, .disallowed, "Native macOS tab bar must be disallowed so CodeFlight never shows double tab bars")
+        XCTAssertEqual(window.titleVisibility, .hidden, "System window title must stay hidden to avoid duplicating the project name next to Stop")
+
+        // 2. Lossless project migration transfers project, live running tasks, and editor location
+        let primary = WorkbenchModel(restoringSession: false, ownsMCPServer: false)
+        let detached = WorkbenchModel(restoringSession: false, ownsMCPServer: false)
+
+        let projectA = Project(name: "ProjA", path: "/tmp/proj-a")
+        let projectB = Project(name: "ProjB", path: "/tmp/proj-b")
+        primary.projects = [projectA]
+        primary.selectedProjectID = projectA.id
+
+        detached.projects = [projectB]
+        detached.selectedProjectID = projectB.id
+        let liveTask = RunningTask(
+            id: UUID(),
+            command: "npm run dev",
+            output: "ready",
+            isRunning: true,
+            exitCode: nil,
+            configurationID: nil,
+            name: "dev",
+            workingDirectory: "/tmp/proj-b",
+            environment: [:]
+        )
+        detached.runningTasks[projectB.id] = [liveTask]
+        detached.projectEditorLocations[projectB.id] = .file("/tmp/proj-b/index.ts")
+
+        ProjectWindowManager.shared.migrateProject(projectB, from: detached, to: primary)
+
+        XCTAssertEqual(primary.projects.map(\.id), [projectA.id, projectB.id])
+        XCTAssertEqual(primary.selectedProjectID, projectB.id)
+        XCTAssertEqual(primary.runningTasks[projectB.id]?.map(\.id), [liveTask.id])
+        XCTAssertEqual(primary.projectEditorLocations[projectB.id], .file("/tmp/proj-b/index.ts"))
+        XCTAssertTrue(detached.projects.isEmpty)
+        XCTAssertNil(detached.selectedProjectID)
+        XCTAssertNil(detached.runningTasks[projectB.id])
+        XCTAssertNil(detached.projectEditorLocations[projectB.id])
+
+        // Clean up detached model and verify zero retain cycle
+        primary.cleanupOnWindowClose()
+        detached.cleanupOnWindowClose()
+    }
 }

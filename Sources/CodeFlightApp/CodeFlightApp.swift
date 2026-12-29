@@ -52,7 +52,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         DiagnosticLogger.shared.installUncaughtExceptionHandler()
-        NSWindow.allowsAutomaticWindowTabbing = true
+        // Never allow macOS native window tabbing to stack a second tab bar on top of
+        // CodeFlight's own rounded `projectTabs` bar.
+        NSWindow.allowsAutomaticWindowTabbing = false
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
@@ -120,6 +122,7 @@ final class WorkbenchModel: ObservableObject {
     }
     @Published var projects: [Project]
     @Published var selectedProjectID: UUID?
+    @Published var recentProjects: [RecentProjectItem] = []
     @Published var selectedSection: SidebarSection = .overview
     @Published var showRunSettings = false
     var confirmSheetQuit: (() -> Bool)?
@@ -146,6 +149,7 @@ final class WorkbenchModel: ObservableObject {
     @Published var showCommandSheet = false
     @Published var showCommandPalette = false
     var pendingPaletteAction: PendingPaletteAction?
+    var pendingRecentProject: RecentProjectItem?
     @Published var showSettings = false
     @Published var errorMessage: String? {
         didSet {
@@ -261,7 +265,7 @@ final class WorkbenchModel: ObservableObject {
     init(restoringSession: Bool = true, ownsMCPServer: Bool = true) {
         self.ownsMCPServer = ownsMCPServer
         if !restoringSession {
-            projects = []; selectedProjectID = nil
+            projects = []; selectedProjectID = nil; recentProjects = []
             if ownsMCPServer { mcpServer.attach(model: self) }
             return
         }
@@ -274,6 +278,7 @@ final class WorkbenchModel: ObservableObject {
         if backgroundStyle == "aurora" { background = .aurora }
         else if backgroundStyle == "image", let path = defaults.string(forKey: "backgroundImagePath"), !path.isEmpty { background = .image(URL(fileURLWithPath: path)) }
         let paths = UserDefaults.standard.stringArray(forKey: "recentProjectPaths") ?? []
+        recentProjects = RecentProjectStore.shared.load(seedFromLegacyPaths: paths)
         projects = paths.compactMap { path in
             guard FileManager.default.fileExists(atPath: path) else { return nil }
             return Project(name: URL(fileURLWithPath: path).lastPathComponent, path: path)
@@ -1278,15 +1283,51 @@ final class WorkbenchModel: ObservableObject {
     func openProject(at url: URL) {
         guard !showRunSettings, confirmSheetQuit == nil else { return }
         let normalizedPath = url.standardizedFileURL.path
+        let name = url.lastPathComponent.isEmpty ? normalizedPath : url.lastPathComponent
+        recordRecentProject(name: name, path: normalizedPath)
         if let existing = projects.first(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == normalizedPath }) {
             selectProject(existing)
             return
         }
-        let name = url.lastPathComponent.isEmpty ? normalizedPath : url.lastPathComponent
         let project = Project(name: name, path: normalizedPath)
         projects.append(project)
         saveRecentProjects()
         selectProject(project)
+    }
+
+    func recordRecentProject(name: String, path: String) {
+        let updated = RecentProjectStore.shared.record(name: name, path: path, into: recentProjects)
+        recentProjects = updated
+        ProjectWindowManager.shared.syncRecentProjects(updated, from: self)
+    }
+
+    func togglePinRecentProject(path: String) {
+        let updated = RecentProjectStore.shared.togglePin(path: path, in: recentProjects)
+        recentProjects = updated
+        ProjectWindowManager.shared.syncRecentProjects(updated, from: self)
+    }
+
+    func removeRecentProject(path: String) {
+        let updated = RecentProjectStore.shared.remove(path: path, from: recentProjects)
+        recentProjects = updated
+        ProjectWindowManager.shared.syncRecentProjects(updated, from: self)
+    }
+
+    func openRecentProject(_ item: RecentProjectItem, inNewWindow: Bool = false) {
+        guard FileManager.default.fileExists(atPath: item.path) else {
+            errorMessage = Copy.t(
+                "项目目录不存在：\(item.displayPath)",
+                "Project directory does not exist: \(item.displayPath)",
+                language: language
+            )
+            return
+        }
+        let url = URL(fileURLWithPath: item.path)
+        if inNewWindow {
+            ProjectWindowManager.shared.openInNewWindow(url: url, from: self)
+        } else {
+            openProjectWithWindowChoice(at: url)
+        }
     }
 
     func closeProject(_ id: UUID) {
@@ -3410,13 +3451,8 @@ final class SplitDividerView: NSView {
         addCursorRect(bounds, cursor: activeCursor)
     }
     override func draw(_ dirtyRect: NSRect) {
-        // Subtle resting hairline so resizable boundaries are discoverable without visual clutter.
-        let hairline = axis == .vertical
-            ? NSRect(x: bounds.midX - 0.5, y: 0, width: 1, height: bounds.height)
-            : NSRect(x: 0, y: bounds.midY - 0.5, width: bounds.width, height: 1)
-        NSColor.separatorColor.withAlphaComponent(0.22).setFill()
-        hairline.fill()
-
+        // Keep floating rounded panes completely clean at rest (no permanent hairline divider);
+        // reveal the subtle accent track & grabber pill only while hovering or actively dragging.
         if hovering || start != nil {
             let isDragging = start != nil
             let track = axis == .vertical
@@ -3650,6 +3686,23 @@ struct WorkbenchCommands: Commands {
         }
         CommandGroup(replacing: .newItem) {
             Button(Copy.t("打开项目…", "Open Project…", language: model.language)) { model.addProject() }.keyboardShortcut("o", modifiers: .command)
+            Menu(Copy.t("最近打开的项目", "Open Recent", language: model.language)) {
+                if model.recentProjects.isEmpty {
+                    Text(Copy.t("暂无最近项目", "No Recent Projects", language: model.language))
+                } else {
+                    ForEach(model.recentProjects.prefix(15)) { item in
+                        Button("\(item.pinned ? "★ " : "")\(item.name)  —  \(item.displayPath)") {
+                            model.openRecentProject(item)
+                        }
+                    }
+                    Divider()
+                    Button(Copy.t("清空未固定记录", "Clear Unpinned Recents", language: model.language)) {
+                        for item in model.recentProjects where !item.pinned {
+                            model.removeRecentProject(path: item.path)
+                        }
+                    }
+                }
+            }
             Button(Copy.t("克隆仓库…", "Clone Repository…", language: model.language)) { model.showCloneSheet = true }
             Button(Copy.t("关闭当前文件", "Close File", language: model.language)) { model.closeOpenFile(model.selectedFile) }.keyboardShortcut("w", modifiers: .command).disabled(model.selectedFile.isEmpty)
             Button(Copy.t("保存文件", "Save File", language: model.language)) { _ = model.flushAutoSave() }.keyboardShortcut("s", modifiers: .command).disabled(!model.hasUnsavedEdits)
@@ -3752,7 +3805,7 @@ struct WorkbenchCommands: Commands {
             }
             .disabled(model.projects.count <= 1 || model.selectedProject == nil)
             Button(Copy.t("合并所有窗口", "Merge All Windows", language: model.language)) {
-                ProjectWindowManager.shared.mergeAllWindows()
+                _ = ProjectWindowManager.shared.mergeAllWindows()
             }
         }
         CommandMenu(Copy.t("编辑器", "Editor", language: model.language)) {

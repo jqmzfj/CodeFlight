@@ -7,6 +7,7 @@ struct WorkbenchView: View {
     @StateObject private var backdrop = WorkbenchBackdrop()
     @Environment(\.colorScheme) private var colorScheme
     @State private var showBranches = false
+    @State private var showRecentProjects = false
     @State private var showRunConfigurations = false
     @State private var showBranchSheet = false
     @State private var showRenameBranchSheet = false
@@ -122,7 +123,6 @@ struct WorkbenchView: View {
             }
         }
         .background(WorkbenchWindowAnchor(theme: model.theme).frame(width: 0, height: 0))
-        .navigationTitle(model.selectedProject?.name ?? "CodeFlight")
         .preferredColorScheme(model.theme.colorScheme)
         .toolbarRole(.editor)
         .toolbar { workbenchToolbar }
@@ -289,19 +289,32 @@ struct WorkbenchView: View {
             }
         }
         ToolbarItem(placement: .principal) {
-            // Unified Xcode-style Activity Bar pill: project + branch in one clean surface
+            // Unified Xcode-style Activity Bar pill: clickable project switcher + branch in one clean surface
             HStack(spacing: 6) {
-                Image(systemName: "folder.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.accentColor.opacity(0.85))
-                    .accessibilityHidden(true)
-                Text(model.selectedProject?.name ?? "CodeFlight")
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1).truncationMode(.middle)
-                    .frame(width: WorkbenchChipMetrics.labelWidth(model.selectedProject?.name ?? "CodeFlight",
-                                                                  font: .systemFont(ofSize: 12, weight: .semibold),
-                                                                  minimum: 56, maximum: 155, slack: 4), alignment: .leading)
-                    .help(model.selectedProject?.path ?? "CodeFlight")
+                Button { showRecentProjects.toggle() } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "folder.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.accentColor.opacity(0.85))
+                            .accessibilityHidden(true)
+                        Text(model.selectedProject?.name ?? "CodeFlight")
+                            .font(.system(size: 12, weight: .semibold))
+                            .lineLimit(1).truncationMode(.middle)
+                            .frame(width: WorkbenchChipMetrics.labelWidth(model.selectedProject?.name ?? "CodeFlight",
+                                                                          font: .systemFont(ofSize: 12, weight: .semibold),
+                                                                          minimum: 56, maximum: 155, slack: 4), alignment: .leading)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                            .accessibilityHidden(true)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(Copy.t("切换或快速打开最近项目", "Switch or open recent projects", language: model.language))
+                .popover(isPresented: $showRecentProjects, arrowEdge: .bottom) {
+                    RecentProjectsPopover(model: model) { showRecentProjects = false }
+                }
                 if model.selectedProjectID != nil {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 8.5, weight: .semibold))
@@ -799,9 +812,61 @@ struct WorkbenchView: View {
                         get: { expandedFileItems[project.id, default: []] },
                         set: { expandedFileItems[project.id] = $0 }))
                 } else {
-                    Text(Copy.t("打开项目以浏览文件", "Open a project to browse files", language: model.language))
-                        .font(.system(size: 12)).foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text(Copy.t("最近项目", "Recent Projects", language: model.language))
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button(Copy.t("打开…", "Open…", language: model.language)) { model.addProject() }
+                                .buttonStyle(.link)
+                                .font(.system(size: 11))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.top, 10)
+
+                        if model.recentProjects.isEmpty {
+                            Text(Copy.t("打开项目以浏览文件", "Open a project to browse files", language: model.language))
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        } else {
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 2) {
+                                    ForEach(model.recentProjects) { item in
+                                        Button {
+                                            model.openRecentProject(item)
+                                        } label: {
+                                            HStack(spacing: 6) {
+                                                Image(systemName: item.pinned ? "pin.fill" : "folder.fill")
+                                                    .font(.system(size: 10.5))
+                                                    .foregroundStyle(item.pinned ? Color.orange : Color.accentColor.opacity(0.85))
+                                                VStack(alignment: .leading, spacing: 1) {
+                                                    Text(item.name)
+                                                        .font(.system(size: 11.5, weight: .medium))
+                                                        .foregroundStyle(.primary)
+                                                        .lineLimit(1)
+                                                    Text(item.displayPath)
+                                                        .font(.system(size: 9.5, design: .monospaced))
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
+                                                        .truncationMode(.middle)
+                                                }
+                                                Spacer(minLength: 0)
+                                            }
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 5)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                            .workbenchRowHover()
+                                        }
+                                        .buttonStyle(.plain)
+                                        .padding(.horizontal, 4)
+                                    }
+                                }
+                                .padding(.bottom, 8)
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
                 Rectangle().fill(WorkbenchChrome.quietSeparator).frame(height: 1)
                 HStack(spacing: 6) {

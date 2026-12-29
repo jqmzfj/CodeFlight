@@ -1,14 +1,13 @@
 import SwiftUI
 import AppKit
 
-/// Manages detached native macOS project windows using AppKit's built-in
-/// `NSWindow` tabbing system (`tabbingMode = .preferred`, shared `tabbingIdentifier`).
-/// Guarantees zero memory leaks on window close by breaking all controller/delegate
-/// retain cycles and keeping a single MCP server owner across all windows.
+/// Manages detached standalone macOS project windows with ZERO native NSWindow tabbing
+/// (so CodeFlight NEVER shows a duplicate macOS tab bar on top of its own `projectTabs`).
+/// Guarantees lossless project/process/terminal migration across Detach & Merge All Windows,
+/// and zero memory leaks on window close.
 @MainActor
 final class ProjectWindowManager: NSObject, NSWindowDelegate {
     static let shared = ProjectWindowManager()
-    static let tabbingIdentifier = NSWindow.TabbingIdentifier("com.codeflight.project")
 
     private struct Entry {
         let window: NSWindow
@@ -20,6 +19,10 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
 
     var detachedModels: [WorkbenchModel] {
         detached.values.map(\.model)
+    }
+
+    var hasDetachedWindows: Bool {
+        !detached.isEmpty
     }
 
     /// Returns every project currently open across primary and all detached windows.
@@ -39,12 +42,11 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
         return result
     }
 
-    static func configureNativeTabbing(for window: NSWindow, title: String? = nil) {
-        window.tabbingMode = .preferred
-        window.tabbingIdentifier = tabbingIdentifier
-        if let title, !title.isEmpty, window.title != title {
-            window.title = title
-        }
+    /// Disables macOS automatic native tabbing on every CodeFlight window so only
+    /// CodeFlight's single rounded `projectTabs` bar ever appears.
+    static func configureWindow(_ window: NSWindow) {
+        window.tabbingMode = .disallowed
+        window.titleVisibility = .hidden
     }
 
     /// If `normalizedPath` is already open in a detached window, focuses that window and returns true.
@@ -63,7 +65,7 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
         return false
     }
 
-    /// Opens a folder directly in a fresh native macOS window without disturbing the source window.
+    /// Opens a folder directly in a fresh standalone macOS window without disturbing the source window.
     func openInNewWindow(url: URL, from sourceModel: WorkbenchModel) {
         let normalizedPath = url.standardizedFileURL.path
         if focusExistingDetachedWindow(forPath: normalizedPath) { return }
@@ -76,30 +78,79 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
 
         let name = url.lastPathComponent.isEmpty ? normalizedPath : url.lastPathComponent
         let project = Project(name: name, path: normalizedPath)
+        sourceModel.recordRecentProject(name: name, path: normalizedPath)
         let targetModel = makeDetachedModel(copyingPreferencesFrom: sourceModel)
         targetModel.projects = [project]
         targetModel.selectProject(project)
         presentDetachedWindow(for: targetModel, title: project.name)
     }
 
-    /// Detaches `project` from `sourceModel` into its own native macOS window without
+    /// Detaches `project` from `sourceModel` into its own standalone macOS window without
     /// terminating any live dev servers or terminal sessions belonging to that project.
     func detach(project: Project, from sourceModel: WorkbenchModel) {
         guard sourceModel.projects.count > 1 else { return }
         guard sourceModel.canLeaveConflict(), sourceModel.canLeaveUnsavedEdits() else { return }
 
         let targetModel = makeDetachedModel(copyingPreferencesFrom: sourceModel)
+        migrateProject(project, from: sourceModel, to: targetModel)
+        if sourceModel === primaryModel {
+            UserDefaults.standard.set(sourceModel.projects.map(\.path), forKey: "recentProjectPaths")
+        }
+        presentDetachedWindow(for: targetModel, title: project.name)
+    }
 
-        // Migrate live running tasks & terminal sessions losslessly so dev servers keep running!
+    /// Losslessly migrates every project (along with live running tasks and terminal sessions)
+    /// from all detached windows back into the primary window's single `projectTabs` bar,
+    /// then closes the now-empty detached windows cleanly with zero memory leaks.
+    @discardableResult
+    func mergeAllWindows() -> Int {
+        guard let primary = primaryModel else { return 0 }
+        guard !detached.isEmpty else { return 0 }
+
+        let entries = Array(detached.values)
+        var mergedCount = 0
+        for entry in entries {
+            let projectsToMove = entry.model.projects
+            for project in projectsToMove {
+                let normalized = URL(fileURLWithPath: project.path).standardizedFileURL.path
+                if primary.projects.contains(where: { URL(fileURLWithPath: $0.path).standardizedFileURL.path == normalized }) {
+                    // Already present in primary; just transfer any live tasks/terminals if needed
+                    if let tasks = entry.model.runningTasks.removeValue(forKey: project.id) {
+                        primary.runningTasks[project.id, default: []].append(contentsOf: tasks)
+                    }
+                    entry.model.terminals.transferProject(project.id, to: primary.terminals)
+                    continue
+                }
+                migrateProject(project, from: entry.model, to: primary)
+                mergedCount += 1
+            }
+            let key = ObjectIdentifier(entry.window)
+            detached.removeValue(forKey: key)
+            entry.model.cleanupOnWindowClose()
+            entry.window.delegate = nil
+            entry.window.contentViewController = nil
+            entry.window.close()
+        }
+
+        UserDefaults.standard.set(primary.projects.map(\.path), forKey: "recentProjectPaths")
+        if let primaryWindow = NSApp?.windows.first(where: { detached[ObjectIdentifier($0)] == nil && $0.isVisible }) {
+            primaryWindow.makeKeyAndOrderFront(nil)
+            NSApp?.activate(ignoringOtherApps: true)
+        }
+        return mergedCount
+    }
+
+    /// Losslessly moves `project` (plus its live running tasks, terminal sessions, and editor state)
+    /// from `sourceModel` into `targetModel` without terminating any running processes.
+    func migrateProject(_ project: Project, from sourceModel: WorkbenchModel, to targetModel: WorkbenchModel) {
         if let tasks = sourceModel.runningTasks.removeValue(forKey: project.id) {
-            targetModel.runningTasks[project.id] = tasks
+            targetModel.runningTasks[project.id, default: []].append(contentsOf: tasks)
         }
         sourceModel.terminals.transferProject(project.id, to: targetModel.terminals)
         if let loc = sourceModel.projectEditorLocations.removeValue(forKey: project.id) {
             targetModel.projectEditorLocations[project.id] = loc
         }
 
-        // Remove project from source model without killing migrated processes/terminals
         sourceModel.projects.removeAll { $0.id == project.id }
         if sourceModel.selectedProjectID == project.id {
             if let fallback = sourceModel.projects.first {
@@ -108,13 +159,9 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
                 sourceModel.selectedProjectID = nil
             }
         }
-        if sourceModel === primaryModel {
-            UserDefaults.standard.set(sourceModel.projects.map(\.path), forKey: "recentProjectPaths")
-        }
 
-        targetModel.projects = [project]
+        targetModel.projects.append(project)
         targetModel.selectProject(project)
-        presentDetachedWindow(for: targetModel, title: project.name)
     }
 
     /// Broadcasts AI/MCP configuration edits across all open windows while ensuring only
@@ -133,10 +180,16 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
         }
     }
 
-    /// Merges all CodeFlight project windows using macOS native window tabbing.
-    func mergeAllWindows() {
-        guard let keyWindow = NSApp?.keyWindow ?? NSApp?.windows.first(where: { $0.isVisible }) else { return }
-        keyWindow.mergeAllWindows(nil)
+    /// Keeps the lightweight Recent Projects list synchronized across all open windows.
+    func syncRecentProjects(_ items: [RecentProjectItem], from source: WorkbenchModel) {
+        if let primary = primaryModel, primary !== source, primary.recentProjects != items {
+            primary.recentProjects = items
+        }
+        for entry in detached.values where entry.model !== source {
+            if entry.model.recentProjects != items {
+                entry.model.recentProjects = items
+            }
+        }
     }
 
     func canTerminateAll() -> Bool {
@@ -179,6 +232,7 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
         model.background = source.background
         model.editorFontSize = source.editorFontSize
         model.aiConfig = source.aiConfig
+        model.recentProjects = source.recentProjects
         return model
     }
 
@@ -194,7 +248,7 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
         window.toolbarStyle = .unifiedCompact
         window.setContentSize(NSSize(width: 1240, height: 800))
         window.center()
-        Self.configureNativeTabbing(for: window, title: title)
+        Self.configureWindow(window)
         window.delegate = self
         window.isReleasedWhenClosed = false
 
