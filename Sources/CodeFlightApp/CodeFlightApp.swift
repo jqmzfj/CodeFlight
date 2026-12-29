@@ -3394,53 +3394,36 @@ struct SplitDivider: View {
 
     @State private var isHovered = false
     @State private var isDragging = false
+    @State private var dragStartDimension: CGFloat?
+    @State private var lastEmittedDimension: CGFloat?
 
     private var activeCursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
 
     var body: some View {
         ZStack {
-            SplitDividerRepresentable(
-                axis: axis,
-                dimension: $dimension,
-                range: range,
-                inverted: inverted,
-                reset: reset,
-                commit: commit,
-                onDragChange: { dragging in
-                    isDragging = dragging
-                    if dragging {
-                        activeCursor.set()
-                    } else if isHovered {
-                        activeCursor.set()
-                    } else {
-                        NSCursor.arrow.set()
-                    }
-                }
-            )
+            Color.clear
             if isHovered || isDragging {
-                ZStack {
-                    if axis == .vertical {
-                        RoundedRectangle(cornerRadius: 1, style: .continuous)
-                            .fill(Color.accentColor.opacity(isDragging ? 0.72 : 0.42))
-                            .frame(width: 2)
-                            .padding(.vertical, 4)
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(Color.accentColor.opacity(isDragging ? 0.92 : 0.72))
-                            .frame(width: 3, height: 28)
-                    } else {
-                        RoundedRectangle(cornerRadius: 1, style: .continuous)
-                            .fill(Color.accentColor.opacity(isDragging ? 0.72 : 0.42))
-                            .frame(height: 2)
-                            .padding(.horizontal, 4)
-                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                            .fill(Color.accentColor.opacity(isDragging ? 0.92 : 0.72))
-                            .frame(width: 28, height: 3)
-                    }
+                if axis == .vertical {
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(Color.accentColor.opacity(isDragging ? 0.72 : 0.42))
+                        .frame(width: 2)
+                        .padding(.vertical, 4)
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(Color.accentColor.opacity(isDragging ? 0.92 : 0.72))
+                        .frame(width: 3, height: 28)
+                } else {
+                    RoundedRectangle(cornerRadius: 1, style: .continuous)
+                        .fill(Color.accentColor.opacity(isDragging ? 0.72 : 0.42))
+                        .frame(height: 2)
+                        .padding(.horizontal, 4)
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(Color.accentColor.opacity(isDragging ? 0.92 : 0.72))
+                        .frame(width: 28, height: 3)
                 }
-                .allowsHitTesting(false)
             }
         }
         .contentShape(Rectangle())
+        .help("拖动调整，双击恢复默认 / Drag to resize; double-click to reset")
         .onHover { hovering in
             isHovered = hovering
             if hovering {
@@ -3449,33 +3432,62 @@ struct SplitDivider: View {
                 NSCursor.arrow.set()
             }
         }
+        .gesture(
+            DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .onChanged { value in
+                    if dragStartDimension == nil {
+                        dragStartDimension = dimension
+                        lastEmittedDimension = dimension.rounded()
+                        isDragging = true
+                    }
+                    activeCursor.set()
+                    let startDim = dragStartDimension ?? dimension
+                    // Global SwiftUI coordinates: +x is right, +y is down.
+                    // For vertical split: +x grows leading pane (or shrinks trailing when inverted).
+                    // For horizontal split: +y grows top pane (or shrinks bottom when inverted).
+                    let rawDelta = axis == .vertical ? value.translation.width : -value.translation.height
+                    let delta = rawDelta * (inverted ? -1 : 1)
+                    let snapped = SplitSizing.fitted(startDim + delta, to: range).rounded()
+                    if abs(snapped - (lastEmittedDimension ?? startDim)) >= 1.0 {
+                        lastEmittedDimension = snapped
+                        dimension = snapped
+                    }
+                }
+                .onEnded { _ in
+                    dragStartDimension = nil
+                    lastEmittedDimension = nil
+                    isDragging = false
+                    commit?()
+                    if isHovered {
+                        activeCursor.set()
+                    } else {
+                        NSCursor.arrow.set()
+                    }
+                }
+        )
+        .onTapGesture(count: 2) {
+            dragStartDimension = nil
+            lastEmittedDimension = nil
+            isDragging = false
+            reset?()
+            if !isHovered { NSCursor.arrow.set() }
+        }
         .onDisappear {
             isHovered = false
             isDragging = false
+            dragStartDimension = nil
+            lastEmittedDimension = nil
             NSCursor.arrow.set()
         }
-    }
-}
-
-private struct SplitDividerRepresentable: NSViewRepresentable {
-    let axis: SplitAxis
-    @Binding var dimension: CGFloat
-    let range: ClosedRange<CGFloat>
-    var inverted = false
-    var reset: (() -> Void)? = nil
-    var commit: (() -> Void)? = nil
-    var onDragChange: ((Bool) -> Void)? = nil
-
-    func makeNSView(context: Context) -> SplitDividerView { SplitDividerView() }
-    func updateNSView(_ view: SplitDividerView, context: Context) {
-        view.axis = axis; view.dimension = dimension; view.range = range; view.inverted = inverted
-        view.change = { dimension = $0 }; view.reset = reset; view.commit = commit
-        view.onDragChange = onDragChange
-        view.setAccessibilityElement(true)
-        view.setAccessibilityRole(.splitter)
-        view.setAccessibilityLabel(axis == .vertical ? "调整左右分栏 / Resize columns" : "调整上下分栏 / Resize rows")
-        view.setAccessibilityValue(Int(dimension))
-        view.toolTip = "拖动调整，双击恢复默认 / Drag to resize; double-click to reset"
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(axis == .vertical ? "调整左右分栏 / Resize columns" : "调整上下分栏 / Resize rows")
+        .accessibilityValue("\(Int(dimension))")
+        .accessibilityAdjustableAction { direction in
+            let delta: CGFloat = (direction == .increment ? 24 : -24) * (inverted ? -1 : 1)
+            let value = SplitSizing.fitted(dimension + delta, to: range).rounded()
+            dimension = value
+            commit?()
+        }
     }
 }
 
