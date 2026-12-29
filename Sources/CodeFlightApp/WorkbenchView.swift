@@ -8,6 +8,8 @@ struct WorkbenchView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var showBranches = false
     @State private var showRecentProjects = false
+    @State private var showToolbarPlusProjects = false
+    @State private var showTabPlusProjects = false
     @State private var showRunConfigurations = false
     @State private var showBranchSheet = false
     @State private var showRenameBranchSheet = false
@@ -279,13 +281,22 @@ struct WorkbenchView: View {
                 .padding(.horizontal, 4)
             RunToolbar(model: model)
             if model.projects.count <= 1 {
-                Button { model.addProject() } label: {
+                Button { showToolbarPlusProjects.toggle() } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 12.5, weight: .semibold))
                 }
                 .buttonStyle(WorkbenchIconButtonStyle(size: 26, cornerRadius: 6))
-                .accessibilityLabel(Copy.t("打开项目", "Open project", language: model.language))
-                .help(Copy.t("打开新项目 ⌘O", "Open another project ⌘O", language: model.language))
+                .accessibilityLabel(Copy.t("项目管理 / 打开项目", "Projects / Open project", language: model.language))
+                .help(Copy.t("项目管理与最近项目（右键直接打开本地目录）", "Recent projects & project manager (right-click to browse folder)", language: model.language))
+                .popover(isPresented: $showToolbarPlusProjects, arrowEdge: .bottom) {
+                    RecentProjectsPopover(model: model) {
+                        showToolbarPlusProjects = false
+                    }
+                }
+                .contextMenu {
+                    Button(Copy.t("打开本地项目…", "Open local project…", language: model.language)) { model.addProject() }
+                    Button(Copy.t("克隆仓库…", "Clone repository…", language: model.language)) { model.showCloneSheet = true }
+                }
             }
         }
         ToolbarItem(placement: .principal) {
@@ -595,14 +606,19 @@ struct WorkbenchView: View {
                 }
             }
 
-            Button { model.addProject() } label: {
+            Button { showTabPlusProjects.toggle() } label: {
                 Image(systemName: "plus")
                     .font(.system(size: 11, weight: .semibold))
             }
             .buttonStyle(WorkbenchIconButtonStyle(size: 26, cornerRadius: 7))
             .padding(.trailing, 8)
-            .accessibilityLabel(Copy.t("添加项目", "Add project", language: model.language))
-            .help(Copy.t("添加项目", "Add project", language: model.language))
+            .accessibilityLabel(Copy.t("项目管理 / 添加项目", "Projects / Add project", language: model.language))
+            .help(Copy.t("项目管理与最近项目（右键直接打开本地目录）", "Recent projects & project manager (right-click to browse folder)", language: model.language))
+            .popover(isPresented: $showTabPlusProjects, arrowEdge: .bottom) {
+                RecentProjectsPopover(model: model) {
+                    showTabPlusProjects = false
+                }
+            }
             .contextMenu {
                 Button(Copy.t("打开本地项目…", "Open local project…", language: model.language)) { model.addProject() }
                 Button(Copy.t("克隆仓库…", "Clone repository…", language: model.language)) { model.showCloneSheet = true }
