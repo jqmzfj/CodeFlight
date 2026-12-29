@@ -3384,7 +3384,7 @@ struct FileItem: Identifiable, Equatable, Sendable {
 
 enum SplitAxis { case vertical, horizontal }
 
-struct SplitDivider: NSViewRepresentable {
+struct SplitDivider: View {
     let axis: SplitAxis
     @Binding var dimension: CGFloat
     let range: ClosedRange<CGFloat>
@@ -3392,19 +3392,90 @@ struct SplitDivider: NSViewRepresentable {
     var reset: (() -> Void)? = nil
     var commit: (() -> Void)? = nil
 
+    @State private var isHovered = false
+    @State private var isDragging = false
+
+    private var activeCursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
+
+    var body: some View {
+        ZStack {
+            SplitDividerRepresentable(
+                axis: axis,
+                dimension: $dimension,
+                range: range,
+                inverted: inverted,
+                reset: reset,
+                commit: commit,
+                onDragChange: { dragging in
+                    isDragging = dragging
+                    if dragging {
+                        activeCursor.set()
+                    } else if isHovered {
+                        activeCursor.set()
+                    } else {
+                        NSCursor.arrow.set()
+                    }
+                }
+            )
+            if isHovered || isDragging {
+                ZStack {
+                    if axis == .vertical {
+                        RoundedRectangle(cornerRadius: 1, style: .continuous)
+                            .fill(Color.accentColor.opacity(isDragging ? 0.72 : 0.42))
+                            .frame(width: 2)
+                            .padding(.vertical, 4)
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(Color.accentColor.opacity(isDragging ? 0.92 : 0.72))
+                            .frame(width: 3, height: 28)
+                    } else {
+                        RoundedRectangle(cornerRadius: 1, style: .continuous)
+                            .fill(Color.accentColor.opacity(isDragging ? 0.72 : 0.42))
+                            .frame(height: 2)
+                            .padding(.horizontal, 4)
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(Color.accentColor.opacity(isDragging ? 0.92 : 0.72))
+                            .frame(width: 28, height: 3)
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            isHovered = hovering
+            if hovering {
+                activeCursor.set()
+            } else if !isDragging {
+                NSCursor.arrow.set()
+            }
+        }
+        .onDisappear {
+            isHovered = false
+            isDragging = false
+            NSCursor.arrow.set()
+        }
+    }
+}
+
+private struct SplitDividerRepresentable: NSViewRepresentable {
+    let axis: SplitAxis
+    @Binding var dimension: CGFloat
+    let range: ClosedRange<CGFloat>
+    var inverted = false
+    var reset: (() -> Void)? = nil
+    var commit: (() -> Void)? = nil
+    var onDragChange: ((Bool) -> Void)? = nil
+
     func makeNSView(context: Context) -> SplitDividerView { SplitDividerView() }
     func updateNSView(_ view: SplitDividerView, context: Context) {
-        let axisChanged = view.axis != axis
         view.axis = axis; view.dimension = dimension; view.range = range; view.inverted = inverted
         view.change = { dimension = $0 }; view.reset = reset; view.commit = commit
+        view.onDragChange = onDragChange
         view.setAccessibilityElement(true)
         view.setAccessibilityRole(.splitter)
         view.setAccessibilityLabel(axis == .vertical ? "调整左右分栏 / Resize columns" : "调整上下分栏 / Resize rows")
         view.setAccessibilityValue(Int(dimension))
         view.toolTip = "拖动调整，双击恢复默认 / Drag to resize; double-click to reset"
-        if axisChanged {
-            view.needsDisplay = true
-        }
     }
 }
 
@@ -3416,125 +3487,29 @@ final class SplitDividerView: NSView {
     var change: ((CGFloat) -> Void)?
     var reset: (() -> Void)?
     var commit: (() -> Void)?
+    var onDragChange: ((Bool) -> Void)?
     private var start: (point: NSPoint, dimension: CGFloat)?
-    private var hovering = false
-    private var hoverMonitor: Any?
 
-    var isHovering: Bool { hovering }
+    var isHovering: Bool { false }
     var isDragging: Bool { start != nil }
-    var hasActiveHoverMonitor: Bool { hoverMonitor != nil }
+    var hasActiveHoverMonitor: Bool { false }
     override var acceptsFirstResponder: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     private var activeCursor: NSCursor { axis == .vertical ? .resizeLeftRight : .resizeUpDown }
 
-    private func isPointerInsideBounds(tolerance: CGFloat = 1.5) -> Bool {
-        guard let window, window.isKeyWindow, !isHiddenOrHasHiddenAncestor else { return false }
-        let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        return bounds.insetBy(dx: -tolerance, dy: -tolerance).contains(local)
-    }
-
-    private func installHoverMonitorIfNeeded() {
-        guard hoverMonitor == nil else { return }
-        hoverMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseUp, .scrollWheel]) { [weak self] event in
-            guard let self else { return event }
-            if self.start == nil && !self.isPointerInsideBounds(tolerance: 1.5) {
-                self.setHovering(false)
-                NSCursor.arrow.set()
-            }
-            return event
-        }
-    }
-
-    private func removeHoverMonitor() {
-        if let monitor = hoverMonitor {
-            NSEvent.removeMonitor(monitor)
-            hoverMonitor = nil
-        }
-    }
-
-    private func setHovering(_ newValue: Bool) {
-        if newValue {
-            installHoverMonitorIfNeeded()
-        } else {
-            removeHoverMonitor()
-        }
-        guard hovering != newValue else { return }
-        hovering = newValue
-        needsDisplay = true
-    }
-
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         if newWindow == nil {
-            NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
             cancelInteractiveState()
         }
-    }
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
-        if let window {
-            NotificationCenter.default.addObserver(
-                self,
-                selector: #selector(handleWindowResignKey),
-                name: NSWindow.didResignKeyNotification,
-                object: window
-            )
-        } else {
-            cancelInteractiveState()
-        }
-    }
-
-    @objc private func handleWindowResignKey() {
-        cancelInteractiveState()
     }
 
     func cancelInteractiveState() {
-        let wasActive = start != nil || hovering || hoverMonitor != nil
+        let wasActive = start != nil
         start = nil
-        removeHoverMonitor()
-        hovering = false
         if wasActive {
-            NSCursor.arrow.set()
-            needsDisplay = true
-        }
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        for area in trackingAreas { removeTrackingArea(area) }
-        addTrackingArea(NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect],
-            owner: self
-        ))
-        if start == nil && hovering && !isPointerInsideBounds() {
-            setHovering(false)
-            NSCursor.arrow.set()
-        }
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        guard window?.isKeyWindow == true, !isHiddenOrHasHiddenAncestor else { return }
-        setHovering(true)
-        activeCursor.set()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        if start == nil {
-            setHovering(false)
-            NSCursor.arrow.set()
-        }
-    }
-
-    override func cursorUpdate(with event: NSEvent) {
-        if start != nil || (window?.isKeyWindow == true && !isHiddenOrHasHiddenAncestor) {
-            setHovering(true)
-            activeCursor.set()
-        } else {
-            setHovering(false)
+            onDragChange?(false)
             NSCursor.arrow.set()
         }
     }
@@ -3554,48 +3529,20 @@ final class SplitDividerView: NSView {
         axis == .vertical ? NSSize(width: SplitSizing.divider, height: NSView.noIntrinsicMetric) : NSSize(width: NSView.noIntrinsicMetric, height: SplitSizing.divider)
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        // Keep floating rounded panes completely clean at rest (no permanent hairline divider);
-        // reveal the subtle accent track & grabber pill only while hovering or actively dragging.
-        if hovering || start != nil {
-            let isDragging = start != nil
-            let track = axis == .vertical
-                ? NSRect(x: bounds.midX - 1.0, y: 4, width: 2, height: max(0, bounds.height - 8))
-                : NSRect(x: 4, y: bounds.midY - 1.0, width: max(0, bounds.width - 8), height: 2)
-            NSColor.controlAccentColor.withAlphaComponent(isDragging ? 0.72 : 0.42).setFill()
-            NSBezierPath(roundedRect: track, xRadius: 1, yRadius: 1).fill()
-
-            // Centered subtle grabber pill for immediate tactile resize affordance.
-            let pillLength: CGFloat = 28
-            let pill = axis == .vertical
-                ? NSRect(x: bounds.midX - 1.5, y: bounds.midY - pillLength / 2, width: 3, height: min(pillLength, max(0, bounds.height - 16)))
-                : NSRect(x: bounds.midX - pillLength / 2, y: bounds.midY - 1.5, width: min(pillLength, max(0, bounds.width - 16)), height: 3)
-            if pill.width > 0 && pill.height > 0 {
-                NSColor.controlAccentColor.withAlphaComponent(isDragging ? 0.92 : 0.72).setFill()
-                NSBezierPath(roundedRect: pill, xRadius: 1.5, yRadius: 1.5).fill()
-            }
-        }
-    }
-
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         if event.clickCount == 2 {
             start = nil
+            onDragChange?(false)
             reset?()
-            let inside = isPointerInsideBounds()
-            setHovering(inside)
-            if inside { activeCursor.set() } else { NSCursor.arrow.set() }
-            needsDisplay = true
             return
         }
 
         let startPoint = event.locationInWindow
         let startDim = dimension
         start = (startPoint, startDim)
-        removeHoverMonitor()
-        hovering = true
+        onDragChange?(true)
         activeCursor.set()
-        needsDisplay = true
 
         // Use AppKit's native synchronous event-tracking loop (same mechanism as NSSplitView)
         // when hosted in a window so mouseUp is 100% guaranteed to terminate drag state even
@@ -3652,14 +3599,7 @@ final class SplitDividerView: NSView {
         guard start != nil else { return }
         start = nil
         commit?()
-        let stillInside = isPointerInsideBounds()
-        setHovering(stillInside)
-        if stillInside {
-            activeCursor.set()
-        } else {
-            NSCursor.arrow.set()
-        }
-        needsDisplay = true
+        onDragChange?(false)
     }
     override func accessibilityPerformIncrement() -> Bool { adjust(24); return true }
     override func accessibilityPerformDecrement() -> Bool { adjust(-24); return true }
