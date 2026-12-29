@@ -244,7 +244,10 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
         let hosting = NSHostingController(rootView: contentView)
         let window = NSWindow(contentViewController: hosting)
         window.title = title
-        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        let toolbar = NSToolbar(identifier: NSToolbar.Identifier("CodeFlightDetachedToolbar.\(UUID().uuidString)"))
+        toolbar.showsBaselineSeparator = false
+        window.toolbar = toolbar
         window.toolbarStyle = .unifiedCompact
         window.setContentSize(NSSize(width: 1240, height: 800))
         window.center()
