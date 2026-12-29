@@ -15,6 +15,7 @@ struct CodeFlightApp: App {
                     appDelegate.model = model
                     ProjectWindowManager.shared.primaryModel = model
                 }
+                .background(DetachedWindowOpenerHook())
                 .background(WorkbenchWindowMinimumSize(minimum: NSSize(width: 1120, height: 720)))
                 .frame(minWidth: 1120, minHeight: 720)
         }
@@ -22,6 +23,22 @@ struct CodeFlightApp: App {
         .windowStyle(.titleBar)
         .windowToolbarStyle(.unifiedCompact)
         .commands { WorkbenchCommands(model: model) }
+
+        WindowGroup("CodeFlight", id: "detached-project", for: UUID.self) { $windowID in
+            if let windowID, let detachedModel = ProjectWindowManager.shared.model(forDetachedID: windowID) {
+                WorkbenchView(model: detachedModel)
+                    .background(DetachedWindowRegistrar(windowID: windowID))
+                    .background(WorkbenchWindowMinimumSize(minimum: NSSize(width: 1120, height: 720)))
+                    .frame(minWidth: 1120, minHeight: 720)
+            } else {
+                Color.clear
+                    .frame(width: 1, height: 1)
+                    .background(DetachedWindowRegistrar(windowID: nil))
+            }
+        }
+        .defaultSize(width: 1240, height: 800)
+        .windowStyle(.titleBar)
+        .windowToolbarStyle(.unifiedCompact)
     }
 }
 

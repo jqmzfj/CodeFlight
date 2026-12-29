@@ -10,12 +10,29 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
     static let shared = ProjectWindowManager()
 
     private struct Entry {
+        let id: UUID
         let window: NSWindow
         let model: WorkbenchModel
     }
 
     private var detached: [ObjectIdentifier: Entry] = [:]
+    private var detachedModelsByID: [UUID: WorkbenchModel] = [:]
+    var openDetachedScene: ((UUID) -> Void)?
     weak var primaryModel: WorkbenchModel?
+
+    func model(forDetachedID id: UUID) -> WorkbenchModel? {
+        detachedModelsByID[id]
+    }
+
+    func registerDetachedWindow(_ window: NSWindow, id: UUID) {
+        guard let model = detachedModelsByID[id] else { return }
+        let key = ObjectIdentifier(window)
+        guard detached[key] == nil else { return }
+        window.isRestorable = false
+        Self.configureWindow(window)
+        window.delegate = self
+        detached[key] = Entry(id: id, window: window, model: model)
+    }
 
     var detachedModels: [WorkbenchModel] {
         detached.values.map(\.model)
@@ -126,9 +143,9 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
             }
             let key = ObjectIdentifier(entry.window)
             detached.removeValue(forKey: key)
+            detachedModelsByID.removeValue(forKey: entry.id)
             entry.model.cleanupOnWindowClose()
             entry.window.delegate = nil
-            entry.window.contentViewController = nil
             entry.window.close()
         }
 
@@ -218,11 +235,10 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
         guard let window = notification.object as? NSWindow else { return }
         let key = ObjectIdentifier(window)
         if let entry = detached.removeValue(forKey: key) {
+            detachedModelsByID.removeValue(forKey: entry.id)
             entry.model.cleanupOnWindowClose()
         }
-        // Break AppKit -> SwiftUI hosting -> WorkbenchModel retain chain to guarantee zero leaks.
         window.delegate = nil
-        window.contentViewController = nil
     }
 
     private func makeDetachedModel(copyingPreferencesFrom source: WorkbenchModel) -> WorkbenchModel {
@@ -237,6 +253,13 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
     }
 
     private func presentDetachedWindow(for model: WorkbenchModel, title: String) {
+        let id = UUID()
+        detachedModelsByID[id] = model
+        if let openScene = openDetachedScene {
+            openScene(id)
+            return
+        }
+
         let contentView = WorkbenchView(model: model)
             .background(WorkbenchWindowMinimumSize(minimum: NSSize(width: 1120, height: 720)))
             .frame(minWidth: 1120, minHeight: 720)
@@ -245,17 +268,77 @@ final class ProjectWindowManager: NSObject, NSWindowDelegate {
         let window = NSWindow(contentViewController: hosting)
         window.title = title
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        let toolbar = NSToolbar(identifier: NSToolbar.Identifier("CodeFlightDetachedToolbar.\(UUID().uuidString)"))
-        toolbar.showsBaselineSeparator = false
-        window.toolbar = toolbar
         window.toolbarStyle = .unifiedCompact
         window.setContentSize(NSSize(width: 1240, height: 800))
         window.center()
+        window.isRestorable = false
         Self.configureWindow(window)
         window.delegate = self
         window.isReleasedWhenClosed = false
 
-        detached[ObjectIdentifier(window)] = Entry(window: window, model: model)
+        detached[ObjectIdentifier(window)] = Entry(id: id, window: window, model: model)
         window.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// Hooks SwiftUI's native `openWindow(id:value:)` into `ProjectWindowManager` so detached
+/// project windows are genuine SwiftUI `WindowGroup` scenes with full unified compact toolbars.
+struct DetachedWindowOpenerHook: View {
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onAppear {
+                ProjectWindowManager.shared.openDetachedScene = { id in
+                    openWindow(id: "detached-project", value: id)
+                }
+            }
+    }
+}
+
+/// Registers a SwiftUI-created detached `NSWindow` with `ProjectWindowManager` so
+/// `mergeAllWindows()`, quit confirmation, and zero-leak cleanup work seamlessly.
+struct DetachedWindowRegistrar: NSViewRepresentable {
+    let windowID: UUID?
+
+    func makeNSView(context: Context) -> RegistrarView {
+        RegistrarView(windowID: windowID)
+    }
+
+    func updateNSView(_ nsView: RegistrarView, context: Context) {
+        nsView.windowID = windowID
+        nsView.attachIfReady()
+    }
+
+    final class RegistrarView: NSView {
+        var windowID: UUID?
+        private var registered = false
+
+        init(windowID: UUID?) {
+            self.windowID = windowID
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            attachIfReady()
+        }
+
+        func attachIfReady() {
+            guard !registered, let window else { return }
+            registered = true
+            if let windowID {
+                Task { @MainActor in
+                    ProjectWindowManager.shared.registerDetachedWindow(window, id: windowID)
+                }
+            } else {
+                Task { @MainActor in
+                    window.close()
+                }
+            }
+        }
     }
 }
